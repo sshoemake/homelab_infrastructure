@@ -42,6 +42,7 @@ See [Cron README](../cron/README.md).
 | Remote synchronization | `remote/sync.sh` | Copies database dumps and age-encrypted sensitive configuration archives to C5 |
 | Home Assistant | `../homeassistant/backup/sync.sh` | Copies native Home Assistant backup archives and verifies SHA256 checksums |
 | Weekly orchestration | `run_weekly_backup.sh` | Runs the stages and sends one consolidated notification |
+| Weekly email rendering | `render_backup_email.py` | Renders success and failure notifications as HTML, with a plain-text alternative |
 
 See the individual guides:
 

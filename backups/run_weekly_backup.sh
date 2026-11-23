@@ -23,6 +23,7 @@ readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly BACKUP_SCRIPT="${SCRIPT_DIR}/meal_project/backup.sh"
 readonly SYNC_SCRIPT="${SCRIPT_DIR}/remote/sync.sh"
 readonly NOTIFY_SCRIPT="${SCRIPT_DIR}/../notifications/notify.sh"
+readonly EMAIL_RENDERER="${SCRIPT_DIR}/render_backup_email.py"
 
 readonly LOG_DIR="${HOME}/backups/meal_project"
 readonly BACKUP_LOG="${LOG_DIR}/backup.log"
@@ -47,10 +48,26 @@ notify() {
     local subject="$2"
     local message="$3"
 
-    if "${NOTIFY_SCRIPT}" "${status}" "${subject}" "${message}"; then
+    local html_file
+    html_file="$(mktemp)"
+
+    if ! python3 "${EMAIL_RENDERER}" \
+        --status "${status}" \
+        --subject "${subject}" \
+        --message "${message}" \
+        --host "$(hostname)" \
+        --html-out "${html_file}"; then
+        rm -f -- "${html_file}"
+        log "ERROR: Could not render backup email."
+        return 1
+    fi
+
+    if "${NOTIFY_SCRIPT}" "${status}" "${subject}" "${message}" "${html_file}"; then
+        rm -f -- "${html_file}"
         log "Notification sent: ${subject}"
     else
         local rc=$?
+        rm -f -- "${html_file}"
         log "ERROR: Notification delivery failed (exit code ${rc})."
         return "${rc}"
     fi
@@ -70,6 +87,16 @@ for file in "${BACKUP_SCRIPT}" "${SYNC_SCRIPT}" "${NOTIFY_SCRIPT}" "${HA_SYNC_SC
         exit 1
     }
 done
+
+[[ -f "${EMAIL_RENDERER}" ]] || {
+    log "ERROR: Email renderer not found: ${EMAIL_RENDERER}"
+    exit 1
+}
+
+command -v python3 >/dev/null 2>&1 || {
+    log "ERROR: python3 is not installed."
+    exit 1
+}
 
 log "=================================================="
 log "Starting weekly Meal_Project backup cycle."
