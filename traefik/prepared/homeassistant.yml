@@ -1,0 +1,27 @@
+# Prepared Home Assistant route.
+# This directory is not mounted into Traefik; this file does not create a route.
+# Promote it into traefik/dynamic/ only during the controlled deployment phase.
+http:
+  routers:
+    homeassistant:
+      rule: "Host(`ha.sshoemake.com`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: letsencrypt
+      service: homeassistant
+      middlewares:
+        - homeassistant-lan-only
+
+  middlewares:
+    homeassistant-lan-only:
+      ipAllowList:
+        sourceRange:
+          - "192.168.0.0/24"
+
+  services:
+    homeassistant:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://192.168.0.112:8123"

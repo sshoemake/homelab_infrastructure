@@ -34,9 +34,7 @@ Home Assistant is managed from this repository using Docker Compose.
 - Network mode: host
 - Image: configured using a pinned image digest in the local `.env` file
 
-The existing Home Assistant configuration remains outside the repository. Phase 1 moved container management into the infrastructure project while preserving local access.
-
-Remote access through Traefik and Cloudflare is a separate follow-on task and is not part of the current Phase 1 deployment.
+The existing Home Assistant configuration remains outside the repository. The staged remote access design, including browser and iOS app access, is documented in [Home Assistant Remote Access Plan](homeassistant/REMOTE_ACCESS.md). No public Home Assistant route is enabled by this plan.
 
 ## Repository layout
 

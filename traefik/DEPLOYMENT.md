@@ -222,8 +222,17 @@ Home Assistant runs separately using Docker host networking.
 Traefik forwards requests to Home Assistant through the Odroid M2
 host address on port 8123.
 
-Home Assistant must trust the reverse proxy through its
-http: trusted_proxies configuration.
+The prepared Home Assistant route is stored in `traefik/prepared/`
+and is not loaded by Traefik. Do not copy it into `dynamic/` until
+the controlled deployment phase: the router already forwards WAN
+ports 80 and 443 to Traefik, so activating the hostname route can
+make Home Assistant reachable even before public DNS is added.
+
+Before activating the route, configure Home Assistant's HTTP
+integration with `use_x_forwarded_for: true` and the exact
+`trusted_proxies` address that Home Assistant reports for Traefik.
+See [Home Assistant Remote Access Plan](../homeassistant/REMOTE_ACCESS.md)
+for the staged process and validation notes.
 10. Verify deployment
 Once an application has been connected, verify public HTTPS access.
 
@@ -461,4 +470,4 @@ Important precautions
 - If certificate issuance fails, troubleshoot the DNS challenge
   and Cloudflare authentication before retrying.
 - Restore a valid backup of acme.json instead of requesting
-  new certificates whenever possible.   
+  new certificates whenever possible.
