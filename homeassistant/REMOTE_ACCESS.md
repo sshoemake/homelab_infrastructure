@@ -15,6 +15,7 @@ This document records the deployment and recovery details for browser and iOS ap
 - Internal validation passed: a request through Traefik returned HTTP 200, and browser login through `https://ha.sshoemake.com` succeeded using a temporary Mac hosts entry. That entry has been removed.
 - The `shoes` owner account can sign in remotely and retains MFA. The protected `Home Assistant Content` system user remains local-only.
 - External access was verified from cellular using both a browser and the Home Assistant iOS app. Confirm the app still uses the LAN URL when connected to home Wi-Fi.
+- The current live public route does not restrict its immediate source IP. Cloudflare's proxied DNS hides the origin address in normal lookups, but someone who discovers the M2 public IP could try to connect directly. The updated public template adds an allowlist for Cloudflare and the home LAN; deploy it to close this bypass.
 
 ## Architecture
 
@@ -33,7 +34,7 @@ Home Assistant must trust only the specific Traefik source address it sees. The 
 5. **External-access preparation:** Complete. Traefik trusts forwarded client-IP headers only from Cloudflare's published IP ranges. The M2 restarted Traefik and retained local access. Origin certificates for `ha.sshoemake.com`, `sshoemake.com`, and `www.sshoemake.com` validated without bypassing TLS checks. Cloudflare is set to Full (strict), and the proxied `ha` CNAME exists.
 6. **Guard verification:** Complete. From cellular, `https://ha.sshoemake.com` returned Forbidden while the LAN-only middleware was active.
 7. **External exposure:** Complete. The active route uses `traefik/prepared/homeassistant-public.yml`, `Local access only` is off for `shoes`, and browser and iOS app access both succeeded from cellular. MFA and IP banning remain enabled. The protected `Home Assistant Content` system user remains local-only.
-8. **Closeout:** Confirm the iOS app still uses the LAN URL when on Wi-Fi and review the Home Assistant logs for reverse-proxy errors. If access fails, restore the guarded route and re-enable Local access only for `shoes`.
+8. **Closeout:** Deploy and verify the Cloudflare-and-LAN allowlist in the public route, confirm direct non-Cloudflare origin requests are blocked, confirm the iOS app still uses the LAN URL on Wi-Fi, and review Home Assistant logs for proxy errors. If access fails, restore the guarded route and re-enable Local access only for `shoes`.
 
 ## Security and operational requirements
 
@@ -43,6 +44,7 @@ Home Assistant must trust only the specific Traefik source address it sees. The 
 - The `ha` DNS record is a proxied CNAME from `ha.sshoemake.com` to `sshoemake.com`. Cloudflare can proxy traffic when a hostname in the CNAME chain is proxied. A genuinely DNS-only record would expose the home public IP and bypass Cloudflare's HTTP proxy protections.
 - Keep Cloudflare API credentials and Traefik certificate storage out of Git, with restrictive file permissions and secure backups.
 - Traefik's `websecure` entry point must trust Cloudflare forwarded headers only from Cloudflare's current published proxy IP ranges. Review and update the ranges from [Cloudflare IPv4](https://www.cloudflare.com/ips-v4) and [Cloudflare IPv6](https://www.cloudflare.com/ips-v6) as part of Traefik maintenance; never enable `forwardedHeaders.insecure` in production.
+- The public Home Assistant route should allow immediate source addresses only from Cloudflare's published IP ranges and the home LAN. Keep the route's list in `homeassistant-public.yml` synchronized with `traefik.yml`; this blocks direct-to-origin requests that bypass Cloudflare.
 - Use a unique Home Assistant password and enable multi-factor authentication for accounts used remotely.
 - The prepared route does not attach the generic `security-headers@file` middleware. This avoids applying its frame policy to Home Assistant without testing. Traefik's standard reverse-proxy handling preserves WebSocket upgrades.
 - Verify the Home Assistant app on both Wi-Fi and cellular after external access is enabled.
@@ -64,4 +66,4 @@ Home Assistant must trust only the specific Traefik source address it sees. The 
 
 ## Current exposure and rollback
 
-The public route is active through Cloudflare and Traefik. Port 8123 is not forwarded. The route templates in `traefik/prepared/` are outside Traefik's watched directory; the M2 has an active copy in `traefik/dynamic/`. To roll back, restore the guarded template and re-enable Local access only for `shoes`.
+The public route is active through Cloudflare and Traefik. The public source-IP allowlist has been prepared in the checked-in template but still needs to be deployed to the active M2 route. Port 8123 is not forwarded. The route templates in `traefik/prepared/` are outside Traefik's watched directory; the M2 has an active copy in `traefik/dynamic/`. To roll back, restore the guarded template and re-enable Local access only for `shoes`.

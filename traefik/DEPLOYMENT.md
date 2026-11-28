@@ -229,6 +229,12 @@ Cloudflare DNS record is active. To restrict remote access during
 incident response, replace the active route with the guarded
 `homeassistant.yml` template.
 
+The current public template includes an IP allowlist for Cloudflare's
+published source ranges and the home LAN. Keep this list synchronized
+with `traefik.yml`; it protects Home Assistant from direct requests to
+the M2 public IP that bypass Cloudflare. Deploy the updated public
+template to the M2 before considering the remote-access setup closed.
+
 Home Assistant's HTTP reverse-proxy settings are managed in
 Settings > System > Network. The M2 currently trusts Traefik at
 `172.20.0.2`; browser and iOS remote access were verified. See
