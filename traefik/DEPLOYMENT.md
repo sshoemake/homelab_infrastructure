@@ -222,17 +222,25 @@ Home Assistant runs separately using Docker host networking.
 Traefik forwards requests to Home Assistant through the Odroid M2
 host address on port 8123.
 
-The prepared Home Assistant route is stored in `traefik/prepared/`
-and is not loaded by Traefik. Do not copy it into `dynamic/` until
-the controlled deployment phase: the router already forwards WAN
-ports 80 and 443 to Traefik, so activating the hostname route can
-make Home Assistant reachable even before public DNS is added.
+The checked-in Home Assistant route template is stored in
+`traefik/prepared/`. The Odroid M2 has an active copy in `dynamic/`
+with an IP allowlist for `192.168.0.0/24`. Keep that guard in place
+until the external-access cutover: the router already forwards WAN
+ports 80 and 443 to Traefik, so activating an unrestricted hostname
+route makes Home Assistant reachable even before public DNS is added.
 
-Before activating the route, configure Home Assistant's HTTP
-integration with `use_x_forwarded_for: true` and the exact
-`trusted_proxies` address that Home Assistant reports for Traefik.
-See [Home Assistant Remote Access Plan](../homeassistant/REMOTE_ACCESS.md)
-for the staged process and validation notes.
+Home Assistant's HTTP reverse-proxy settings are managed in
+Settings > System > Network. The M2 currently trusts Traefik at
+`172.20.0.2`; the successful internal browser test is documented in
+[Home Assistant Remote Access Plan](../homeassistant/REMOTE_ACCESS.md).
+
+The updated tracked `traefik.yml` configures the `websecure` entry
+point to trust forwarded client-IP headers only from Cloudflare's
+published IP ranges. Deploy the file and restart Traefik before
+external exposure. Keep the ranges current using Cloudflare's
+[IPv4](https://www.cloudflare.com/ips-v4) and
+[IPv6](https://www.cloudflare.com/ips-v6) lists. Do not use Traefik's
+`forwardedHeaders.insecure` setting in production.
 10. Verify deployment
 Once an application has been connected, verify public HTTPS access.
 
