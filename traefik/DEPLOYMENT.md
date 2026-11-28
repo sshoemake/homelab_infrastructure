@@ -224,15 +224,16 @@ host address on port 8123.
 
 The checked-in Home Assistant route template is stored in
 `traefik/prepared/`. The Odroid M2 has an active copy in `dynamic/`
-with an IP allowlist for `192.168.0.0/24`. The separate
-`homeassistant-public.yml` template has no allowlist and must only be
-activated during the deliberate cutover. The proxied DNS record now
-exists; keep the guard in place until cutover.
+from `homeassistant-public.yml`, without a LAN allowlist. The proxied
+Cloudflare DNS record is active. To restrict remote access during
+incident response, replace the active route with the guarded
+`homeassistant.yml` template.
 
 Home Assistant's HTTP reverse-proxy settings are managed in
 Settings > System > Network. The M2 currently trusts Traefik at
-`172.20.0.2`; the successful internal browser test is documented in
-[Home Assistant Remote Access Plan](../homeassistant/REMOTE_ACCESS.md).
+`172.20.0.2`; browser and iOS remote access were verified. See
+[Home Assistant Remote Access Plan](../homeassistant/REMOTE_ACCESS.md)
+for the live settings and recovery steps.
 
 The updated tracked `traefik.yml` configures the `websecure` entry
 point to trust forwarded client-IP headers only from Cloudflare's

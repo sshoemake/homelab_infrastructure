@@ -31,10 +31,11 @@ Home Assistant is managed from this repository using Docker Compose.
 - Compose directory: `homeassistant/compose/`
 - Persistent configuration: `/home/odroid/homeassistant/config`
 - Local access: `http://192.168.0.112:8123`
+- Remote access: `https://ha.sshoemake.com`
 - Network mode: host
 - Image: configured using a pinned image digest in the local `.env` file
 
-The existing Home Assistant configuration remains outside the repository. The staged remote access design, including browser and iOS app access, is documented in [Home Assistant Remote Access Plan](homeassistant/REMOTE_ACCESS.md). The public DNS record exists, but the active Traefik route remains LAN-restricted.
+The existing Home Assistant configuration remains outside the repository. Remote browser and iOS app access is routed through Traefik; deployment and recovery details are documented in [Home Assistant Remote Access Plan](homeassistant/REMOTE_ACCESS.md).
 
 ## Repository layout
 
