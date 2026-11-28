@@ -1,6 +1,6 @@
 # Home Assistant Remote Access Plan
 
-This document describes a staged plan for adding secure browser and iOS app access to the existing Home Assistant installation. It is a design and rollout note; it does not enable external access.
+This document tracks the staged setup for secure browser and iOS app access to the existing Home Assistant installation. The `ha` DNS record is public, but the active route remains LAN-restricted until the deliberate cutover.
 
 ## Current deployment
 
@@ -10,13 +10,14 @@ This document describes a staged plan for adding secure browser and iOS app acce
 - Traefik already terminates HTTPS on the M2 and uses a Cloudflare DNS-01 challenge for Let's Encrypt certificates.
 - The router currently forwards TCP 80 and 443 to `192.168.0.112`; the provided forwarding table shows no direct 8123 rule.
 - The Home Assistant route is active on the M2 with a Traefik IP allowlist for `192.168.0.0/24`. Its checked-in template remains in `traefik/prepared/homeassistant.yml`.
+- Cloudflare has a proxied CNAME `ha.sshoemake.com` to `sshoemake.com`; the zone's SSL/TLS mode is Full (strict).
 - Home Assistant's HTTP settings are managed in Settings > System > Network. Trust X-Forwarded-For is enabled, and `172.20.0.2` is the trusted proxy reported in HA logs. IP banning is enabled with a five-attempt threshold; unlimited attempts is off.
 - Internal validation passed: a request through Traefik returned HTTP 200, and browser login through `https://ha.sshoemake.com` succeeded using a temporary Mac hosts entry. That entry has been removed.
-- `shoes` remains Local access only. No public `ha` DNS record has been created.
+- `shoes` remains Local access only. The public hostname resolves through Cloudflare, but off-LAN requests are blocked by the active Traefik allowlist.
 
 ## Proposed design
 
-Use `ha.sshoemake.com`, routed by Traefik over HTTPS to `http://192.168.0.112:8123`. Traefik should use the existing `websecure` entry point and `letsencrypt` certificate resolver. The route must support Home Assistant WebSockets for the browser interface and iOS app. Traefik supports WebSocket upgrades without a special middleware. The prepared route is in `traefik/prepared/homeassistant.yml`, outside Traefik's watched dynamic configuration directory, so it is not active.
+Use `ha.sshoemake.com`, routed by Traefik over HTTPS to `http://192.168.0.112:8123`. Traefik should use the existing `websecure` entry point and `letsencrypt` certificate resolver. The route must support Home Assistant WebSockets for the browser interface and iOS app. Traefik supports WebSocket upgrades without a special middleware. The guarded route template is in `traefik/prepared/homeassistant.yml`; the public cutover template is `traefik/prepared/homeassistant-public.yml`. Both are outside Traefik's watched dynamic configuration directory.
 
 The Home Assistant iOS app can use the same external HTTPS URL as a browser. Keep its internal URL set to `http://192.168.0.112:8123` so it uses the LAN address on the home network and its external URL when away.
 
@@ -28,9 +29,10 @@ Home Assistant must trust only the specific Traefik source address it sees. The 
 2. **Prepare and review:** Complete. The route template and LAN-only guard are in the repository.
 3. **Commit:** Complete. The reviewed route and plan were committed and pushed; the M2 pulled them.
 4. **Internal validation:** Complete. The route is active on the M2 with the `192.168.0.0/24` allowlist. A Home Assistant backup was verified, the proxy source `172.20.0.2` was added in HA's HTTP UI, a Traefik request returned HTTP 200, and browser login through the hostname succeeded using a temporary hosts entry. The hosts entry was removed.
-5. **External-access preparation:** Deploy the updated Traefik static configuration, which trusts forwarded client-IP headers only from Cloudflare's published IP ranges, and restart Traefik while the LAN-only route guard remains active. Verify local access still works. Confirm the origin certificate matches `ha.sshoemake.com` and prepare the Cloudflare SSL/TLS transition to Full (strict).
-6. **External exposure:** Create the proxied `ha` CNAME to `sshoemake.com`, remove the LAN-only middleware during the exposure window, and turn off `Local access only` for the `shoes` owner account. Keep MFA and IP banning enabled. Leave the protected `Home Assistant Content` system user unchanged and local-only. Verify HTTPS, browser access, WebSockets, iOS app access, and client-IP logging from cellular data.
-7. **Closeout:** Record the final settings and rollback steps. If validation fails, restore the LAN-only middleware and re-enable Local access only for `shoes`.
+5. **External-access preparation:** Complete. Traefik trusts forwarded client-IP headers only from Cloudflare's published IP ranges. The M2 restarted Traefik and retained local access. The origin certificates for `ha.sshoemake.com`, `sshoemake.com`, and `www.sshoemake.com` validated without bypassing TLS checks. Cloudflare is set to Full (strict), and the proxied `ha` CNAME exists.
+6. **Guard verification:** From a cellular connection, request `https://ha.sshoemake.com` while the LAN-only middleware is still active. The request should be denied; this confirms DNS, Cloudflare, strict TLS, and the guard before cutover.
+7. **External exposure:** During the deliberate cutover, replace the active guarded route with `traefik/prepared/homeassistant-public.yml` and turn off `Local access only` for the `shoes` owner account. Keep MFA and IP banning enabled. Leave the protected `Home Assistant Content` system user unchanged and local-only. Verify HTTPS, browser access, WebSockets, iOS app access, and client-IP logging from cellular data.
+8. **Closeout:** Record the final settings and rollback steps. If validation fails, restore the guarded route and re-enable Local access only for `shoes`.
 
 ## Security and operational requirements
 
@@ -49,16 +51,16 @@ Home Assistant must trust only the specific Traefik source address it sees. The 
 | Item | Proposed/default | Confirmation needed |
 |---|---|---|
 | External hostname | `ha.sshoemake.com` | Confirmed. |
-| Cloudflare record | CNAME `ha` to `sshoemake.com` | Agreed in principle; proxy behavior should be verified because the target is proxied. |
-| Cloudflare proxy mode | Proxied through the apex CNAME chain | Recommended to retain Cloudflare's HTTP proxy protections; verify effective status when the record is created. |
+| Cloudflare record | Proxied CNAME `ha` to `sshoemake.com` | Created and confirmed from the DNS table. |
+| Cloudflare proxy mode | Proxied | Confirmed from the DNS table. |
 | iOS internal URL | `http://192.168.0.112:8123` | Confirmed as the intended LAN URL. |
 | Router forwarding | TCP 80 and 443 to `192.168.0.112`; no 8123 rule shown | Confirmed from the provided router table. |
 | Traefik source seen by HA | `172.20.0.2` | Observed in the HA untrusted-proxy log and configured in the HTTP UI. |
 | Home Assistant account security | MFA enabled for `shoes` | Enabled and verified by logging out and back in. No other human login accounts were identified. |
 | Owner account remote login | `shoes` is currently Local access only | Keep local-only until the external route is ready; disable this restriction at external exposure. The protected system user remains local-only. |
 | LAN CIDR for temporary route guard | `192.168.0.0/24` | Confirmed from the router's LAN subnet list. |
-| Cloudflare SSL/TLS mode | Full | Current mode confirmed. Switch to Full (strict) after Traefik has issued a valid Let's Encrypt certificate for `ha.sshoemake.com`. |
+| Cloudflare SSL/TLS mode | Full (strict) | Confirmed; origin certificates validated for HA, apex, and www. |
 
 ## Out of scope for this design phase
 
-The active M2 route remains protected by its LAN-only allowlist. No public HA DNS record has been created, the `shoes` owner remains Local access only, and port 8123 is not forwarded. The route template in `traefik/prepared/` is outside Traefik's watched directory; the M2 has a separate active copy in `traefik/dynamic/`.
+The active M2 route remains protected by its LAN-only allowlist. The proxied DNS record exists, but the `shoes` owner remains Local access only and off-LAN requests are denied. Port 8123 is not forwarded. The route templates in `traefik/prepared/` are outside Traefik's watched directory; the M2 has a separate active copy in `traefik/dynamic/`.

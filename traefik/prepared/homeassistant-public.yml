@@ -1,0 +1,19 @@
+# Public Home Assistant route for the deliberate external-access cutover.
+# This directory is not mounted into Traefik. Do not copy this file to
+# traefik/dynamic/ until ready to permit internet access through Cloudflare.
+http:
+  routers:
+    homeassistant:
+      rule: "Host(`ha.sshoemake.com`)"
+      entryPoints:
+        - websecure
+      tls:
+        certResolver: letsencrypt
+      service: homeassistant
+
+  services:
+    homeassistant:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://192.168.0.112:8123"

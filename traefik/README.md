@@ -30,7 +30,7 @@ Meal Project uses:
 Home Assistant uses host networking and is accessed by Traefik
 through the Odroid M2 host address.
 
-The staged plan for Home Assistant remote access is documented in [Home Assistant Remote Access Plan](../homeassistant/REMOTE_ACCESS.md). The checked-in route template lives outside the mounted dynamic configuration directory. On the M2, a LAN-restricted copy is active for internal validation; public DNS is not configured.
+The staged plan for Home Assistant remote access is documented in [Home Assistant Remote Access Plan](../homeassistant/REMOTE_ACCESS.md). The checked-in route templates live outside the mounted dynamic configuration directory. On the M2, a LAN-restricted copy is active; the proxied public DNS record exists, but off-LAN requests remain blocked.
 
 Only Traefik needs to publish ports 80 and 443 to the host.
 
@@ -45,7 +45,8 @@ traefik/
 ├── dynamic/
 │   └── security-headers.yml
 ├── prepared/
-│   └── homeassistant.yml
+│   ├── homeassistant.yml
+│   └── homeassistant-public.yml
 └── README.md
 
 ## Documentation

@@ -224,10 +224,10 @@ host address on port 8123.
 
 The checked-in Home Assistant route template is stored in
 `traefik/prepared/`. The Odroid M2 has an active copy in `dynamic/`
-with an IP allowlist for `192.168.0.0/24`. Keep that guard in place
-until the external-access cutover: the router already forwards WAN
-ports 80 and 443 to Traefik, so activating an unrestricted hostname
-route makes Home Assistant reachable even before public DNS is added.
+with an IP allowlist for `192.168.0.0/24`. The separate
+`homeassistant-public.yml` template has no allowlist and must only be
+activated during the deliberate cutover. The proxied DNS record now
+exists; keep the guard in place until cutover.
 
 Home Assistant's HTTP reverse-proxy settings are managed in
 Settings > System > Network. The M2 currently trusts Traefik at
