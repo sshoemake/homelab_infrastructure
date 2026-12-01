@@ -26,7 +26,6 @@ services:
       - "traefik.http.services.web.loadbalancer.server.scheme=http"
 
   db:
-    image: postgres:18
     container_name: myapp-db
     restart: always
     env_file: ./compose/.env.prod

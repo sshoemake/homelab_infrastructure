@@ -2,7 +2,7 @@
 services:
 
   db:
-    image: postgres:18
+    image: postgres:${POSTGRES_VERSION:?Set POSTGRES_VERSION in the environment file}
     container_name: myapp-db
     volumes:
       - pg_data:/var/lib/postgresql/18/docker

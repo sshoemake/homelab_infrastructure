@@ -8,6 +8,12 @@
 # Roll back to the previously deployed release recorded in state:
 #   ./meal_project/compose/deploy.sh --rollback
 #
+# Opt-in pre-deploy smoke test against a throwaway database on loopback:
+#   ./meal_project/compose/deploy.sh --smoke v2.4.0
+#
+# Apply a PostgreSQL minor image upgrade pinned in Compose (backs up first):
+#   ./meal_project/compose/deploy.sh --db-upgrade
+#
 # Optional public HTTPS check base URL ("/health" and "/" are checked):
 #   MEAL_PROJECT_HEALTHCHECK_URL="https://sshoemake.com" \
 #     ./meal_project/compose/deploy.sh v2.4.0
@@ -33,6 +39,8 @@ readonly BACKUP_DIR="${MEAL_PROJECT_BACKUP_DIR:-${HOME}/backups/meal_project}"
 readonly HEALTHCHECK_URL="${MEAL_PROJECT_HEALTHCHECK_URL:-https://sshoemake.com/}"
 readonly STATE_FILE="${BACKUP_DIR}/deploy.state"
 readonly SKIP_DIGEST_VERIFY="${MEAL_PROJECT_SKIP_DIGEST_VERIFY:-0}"
+readonly SMOKE_COMPOSE_FILE="${PROJECT_DIR}/compose/docker-compose.smoke.yml"
+readonly SMOKE_PROJECT_NAME="meal-project-smoke"
 
 # Logs go to stderr so stdout capture (for example, PULLED_DIGEST) stays clean.
 log()  { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
@@ -44,15 +52,29 @@ usage() {
 Usage:
   ./meal_project/compose/deploy.sh <release-tag>
   ./meal_project/compose/deploy.sh --rollback
+  ./meal_project/compose/deploy.sh --smoke <release-tag>
+  ./meal_project/compose/deploy.sh --db-upgrade
 
 Examples:
   ./meal_project/compose/deploy.sh v2.4.0
   ./meal_project/compose/deploy.sh --rollback
+  ./meal_project/compose/deploy.sh --smoke v2.4.0
+  ./meal_project/compose/deploy.sh --db-upgrade
+
+The --smoke mode runs the release image with production settings against a
+throwaway PostgreSQL instance on loopback only. It does not touch production
+and tears itself down when finished.
+
+The --db-upgrade mode recreates only the PostgreSQL service using the image
+pinned in Compose (POSTGRES_VERSION in .env.prod). It takes and validates a
+backup first, refuses major-version changes, and leaves the web service running.
+It does not deploy an application release.
 
 Optional environment variables:
   MEAL_PROJECT_BACKUP_DIR        Backup/state directory (default: ~/backups/meal_project)
   MEAL_PROJECT_HEALTHCHECK_URL   Public HTTPS base URL to check after deployment
   MEAL_PROJECT_SKIP_DIGEST_VERIFY  Set to 1 to bypass image digest verification (emergency only)
+  MEAL_PROJECT_SMOKE_PORT        Loopback port for --smoke (default: 8001)
 EOF
 }
 
@@ -184,9 +206,22 @@ PRE_DEPLOY_DIGEST=""
 BACKUP_FILE=""
 NEW_WEB_ID=""
 SHOW_WEB_LOGS_ON_ERROR=0
+SMOKE_ACTIVE=0
+SMOKE_CONTAINER=""
+TEMP_SMOKE_DIR=""
+SMOKE_COMPOSE=()
 
 if [[ $# -eq 1 && "$1" == "--rollback" ]]; then
     MODE="rollback"
+elif [[ $# -eq 1 && "$1" == "--db-upgrade" ]]; then
+    MODE="db-upgrade"
+elif [[ $# -eq 2 && "$1" == "--smoke" ]]; then
+    MODE="smoke"
+    RELEASE_TAG="$2"
+    require_release_tag "${RELEASE_TAG}"
+elif [[ $# -eq 1 && "$1" == "--smoke" ]]; then
+    usage
+    exit 2
 elif [[ $# -eq 1 ]]; then
     RELEASE_TAG="$1"
     require_release_tag "${RELEASE_TAG}"
@@ -292,6 +327,219 @@ print_web_logs() {
     done || true
 }
 
+read_env_value() {
+    local file="$1" key="$2"
+    grep -E "^${key}=" "${file}" 2>/dev/null | tail -n 1 | cut -d= -f2- || true
+}
+
+smoke_teardown() {
+    local show_logs="${1:-0}"
+
+    [[ "${SMOKE_ACTIVE}" == "1" ]] || return 0
+    SMOKE_ACTIVE=0
+
+    if [[ "${show_logs}" == "1" && -n "${SMOKE_CONTAINER}" ]]; then
+        log "Last 80 lines from the smoke web container:"
+        docker logs --tail 80 "${SMOKE_CONTAINER}" 2>&1 \
+            | while IFS= read -r line; do
+                printf '    %s\n' "${line}" >&2
+            done || true
+    fi
+
+    log "Tearing down the smoke environment"
+    "${SMOKE_COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+}
+
+run_smoke() {
+    local postgres_version smoke_port secret_key db_password pulled_digest
+    local smoke_env host_base attempt healthy
+
+    [[ -f "${SMOKE_COMPOSE_FILE}" ]] \
+        || die "Smoke Compose file not found: ${SMOKE_COMPOSE_FILE}"
+    [[ -f "${ENV_FILE}" ]] \
+        || die "Production environment file not found: ${ENV_FILE}"
+
+    smoke_port="${MEAL_PROJECT_SMOKE_PORT:-8001}"
+    [[ "${smoke_port}" =~ ^[0-9]+$ ]] \
+        || die "MEAL_PROJECT_SMOKE_PORT must be numeric."
+
+    postgres_version="$(read_env_value "${ENV_FILE}" POSTGRES_VERSION)"
+    [[ -n "${postgres_version}" ]] || postgres_version="18.7"
+
+    TEMP_SMOKE_DIR="$(mktemp -d)"
+    chmod 700 "${TEMP_SMOKE_DIR}"
+    smoke_env="${TEMP_SMOKE_DIR}/smoke.env"
+
+    secret_key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+    db_password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+
+    cat > "${smoke_env}" <<EOF
+MEAL_PROJECT_IMAGE=${IMAGE_REPOSITORY}
+MEAL_PROJECT_VERSION=${RELEASE_TAG}
+POSTGRES_VERSION=${postgres_version}
+SMOKE_DJANGO_SECRET_KEY=${secret_key}
+SMOKE_POSTGRES_DB=smoke_db
+SMOKE_POSTGRES_USER=smoke_user
+SMOKE_POSTGRES_PASSWORD=${db_password}
+SMOKE_PORT=${smoke_port}
+EOF
+    chmod 600 "${smoke_env}"
+
+    SMOKE_COMPOSE=(
+        docker compose
+        --project-directory "${PROJECT_DIR}"
+        --env-file "${smoke_env}"
+        -p "${SMOKE_PROJECT_NAME}"
+        -f "${SMOKE_COMPOSE_FILE}"
+    )
+
+    SMOKE_ACTIVE=1
+
+    log "Starting pre-deploy smoke test: ${IMAGE_REPOSITORY}:${RELEASE_TAG}"
+    log "Smoke project: ${SMOKE_PROJECT_NAME} (isolated from production)"
+
+    "${SMOKE_COMPOSE[@]}" config --quiet \
+        || die "Smoke Compose configuration validation failed."
+
+    log "Pulling ${IMAGE_REPOSITORY}:${RELEASE_TAG}"
+    "${SMOKE_COMPOSE[@]}" pull web || die "Smoke image pull failed."
+
+    pulled_digest="$(verify_pulled_digest "${RELEASE_TAG}")"
+
+    log "Starting disposable PostgreSQL ${postgres_version}"
+    "${SMOKE_COMPOSE[@]}" up -d --wait db \
+        || die "Smoke PostgreSQL did not become healthy."
+
+    log "Running migrations against the smoke database"
+    "${SMOKE_COMPOSE[@]}" run --rm --no-deps web \
+        python manage.py migrate --noinput \
+        || die "Smoke migrations failed."
+
+    log "Starting smoke web container"
+    "${SMOKE_COMPOSE[@]}" up -d --wait --no-deps web || {
+        SMOKE_CONTAINER="$("${SMOKE_COMPOSE[@]}" ps -q web || true)"
+        die "Smoke web container did not become healthy."
+    }
+
+    SMOKE_CONTAINER="$("${SMOKE_COMPOSE[@]}" ps -q web || true)"
+
+    host_base="http://127.0.0.1:${smoke_port}"
+    healthy=0
+    for attempt in $(seq 1 15); do
+        if curl --fail --silent --show-error --max-time 5 \
+            "${host_base}/health" >/dev/null 2>&1; then
+            healthy=1
+            break
+        fi
+        sleep 2
+    done
+    [[ "${healthy}" == "1" ]] \
+        || die "Smoke /health check failed at ${host_base}/health."
+
+    curl --fail --silent --show-error --max-time 10 \
+        "${host_base}/" >/dev/null \
+        || die "Smoke root page check failed at ${host_base}/."
+
+    smoke_teardown 0
+
+    log "Smoke test passed."
+    log "Release: ${RELEASE_TAG}"
+    log "Digest:  ${pulled_digest}"
+    log "URL:     ${host_base} (environment has been torn down)"
+}
+
+run_db_upgrade() {
+    local target_image target_version current_version target_major current_major
+    local db_id new_db_id new_version
+
+    # This mode never starts web, but Compose still interpolates its image.
+    export MEAL_PROJECT_VERSION="${MEAL_PROJECT_VERSION:-db-upgrade}"
+
+    [[ -f "${ENV_FILE}" ]] \
+        || die "Production environment file not found: ${ENV_FILE}"
+
+    "${COMPOSE[@]}" config --quiet \
+        || die "Docker Compose configuration validation failed."
+
+    target_image="$("${COMPOSE[@]}" config --images | grep -m1 -E '(^|/)postgres:' || true)"
+    [[ -n "${target_image}" ]] \
+        || die "Could not determine the target PostgreSQL image from Compose."
+    target_version="${target_image##*postgres:}"
+    target_version="${target_version%%@*}"
+    [[ "${target_version}" =~ ^[0-9]+\.[0-9]+$ ]] \
+        || die "PostgreSQL must use an explicit X.Y image tag, got: ${target_image}"
+
+    db_id="$("${COMPOSE[@]}" ps --status running -q db)"
+    [[ -n "${db_id}" ]] \
+        || die "PostgreSQL service (db) is not running; refusing an unattended database upgrade."
+
+    current_version="$(docker exec "${db_id}" sh -ec \
+        'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "show server_version;"' \
+        2>/dev/null | tr -d '[:space:]' || true)"
+    [[ "${current_version}" =~ ^[0-9]+\.[0-9]+ ]] \
+        || die "Could not determine the running PostgreSQL version."
+
+    target_major="${target_version%%.*}"
+    current_major="${current_version%%.*}"
+    if [[ "${current_major}" != "${target_major}" ]]; then
+        die "Running PostgreSQL ${current_version} but Compose targets ${target_version}. Major upgrades require pg_upgrade and are not automated; change the image only within major ${current_major}."
+    fi
+
+    if [[ "${current_version}" == "${target_version}" ]]; then
+        log "PostgreSQL is already running ${current_version}; nothing to do."
+        return 0
+    fi
+
+    log "Preparing PostgreSQL minor upgrade: ${current_version} -> ${target_version}"
+    log "Project directory: ${PROJECT_DIR}"
+
+    log "Pulling ${target_image}"
+    "${COMPOSE[@]}" pull db \
+        || die "PostgreSQL image pull failed; no changes were made."
+
+    mkdir -p -- "${BACKUP_DIR}"
+    chmod 700 "${BACKUP_DIR}"
+    BACKUP_FILE="${BACKUP_DIR}/meal_project_db_${current_version}_to_${target_version}_$(date '+%Y%m%d_%H%M%S').dump"
+    TEMP_BACKUP="$(mktemp "${BACKUP_DIR}/.meal_project_db_upgrade.XXXXXX")"
+    chmod 600 "${TEMP_BACKUP}"
+
+    log "Creating PostgreSQL backup before upgrade"
+    "${COMPOSE[@]}" exec -T db sh -ec '
+        pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null
+        pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc
+    ' > "${TEMP_BACKUP}" || die "Database backup failed; upgrade stopped."
+
+    [[ -s "${TEMP_BACKUP}" ]] \
+        || die "Database backup is empty; upgrade stopped."
+    "${COMPOSE[@]}" exec -T db pg_restore --list < "${TEMP_BACKUP}" >/dev/null \
+        || die "Database backup validation failed; upgrade stopped."
+
+    mv -- "${TEMP_BACKUP}" "${BACKUP_FILE}"
+    TEMP_BACKUP=""
+    log "Backup created and validated: ${BACKUP_FILE}"
+
+    log "Recreating PostgreSQL with ${target_image}"
+    if ! "${COMPOSE[@]}" up -d --wait --no-deps db; then
+        warn "PostgreSQL did not become healthy on ${target_version}."
+        warn "The data volume was not modified. To return to ${current_version}, set POSTGRES_VERSION=${current_version} in ${ENV_FILE} and recreate the db service."
+        die "PostgreSQL upgrade failed. Backup: ${BACKUP_FILE}"
+    fi
+
+    new_db_id="$("${COMPOSE[@]}" ps -q db)"
+    [[ -n "${new_db_id}" ]] \
+        || die "Could not find the recreated PostgreSQL container. Backup: ${BACKUP_FILE}"
+
+    new_version="$(docker exec "${new_db_id}" sh -ec \
+        'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "show server_version;"' \
+        2>/dev/null | tr -d '[:space:]' || true)"
+    [[ "${new_version}" == "${target_version}" ]] \
+        || die "PostgreSQL reports ${new_version:-unknown} after the upgrade, expected ${target_version}. Backup: ${BACKUP_FILE}"
+
+    log "PostgreSQL upgraded: ${current_version} -> ${new_version}"
+    log "Backup: ${BACKUP_FILE}"
+    log "The web service was left running; Django will reconnect on the next request."
+}
+
 # Prevent overlapping Meal_Project operations.
 mkdir -p -- "${BACKUP_DIR}"
 chmod 700 "${BACKUP_DIR}"
@@ -311,10 +559,17 @@ cleanup() {
     if [[ -n "${TEMP_STATE}" && -f "${TEMP_STATE}" ]]; then
         rm -f -- "${TEMP_STATE}"
     fi
+    if [[ -n "${TEMP_SMOKE_DIR}" && -d "${TEMP_SMOKE_DIR}" ]]; then
+        rm -rf -- "${TEMP_SMOKE_DIR}"
+    fi
 }
 
 on_exit() {
     local code=$?
+
+    if [[ "${SMOKE_ACTIVE}" == "1" ]]; then
+        smoke_teardown 1
+    fi
 
     if [[ "${code}" -ne 0 && "${SHOW_WEB_LOGS_ON_ERROR}" == "1" ]]; then
         print_web_logs 80 "${NEW_WEB_ID:-${WEB_ID:-}}"
@@ -330,6 +585,16 @@ on_exit() {
     exit "${code}"
 }
 trap on_exit EXIT
+
+if [[ "${MODE}" == "db-upgrade" ]]; then
+    run_db_upgrade
+    exit 0
+fi
+
+if [[ "${MODE}" == "smoke" ]]; then
+    run_smoke
+    exit 0
+fi
 
 log "Preparing Meal_Project deployment: ${RELEASE_TAG}"
 log "Project directory: ${PROJECT_DIR}"
