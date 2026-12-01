@@ -34,7 +34,8 @@ readonly HEALTHCHECK_URL="${MEAL_PROJECT_HEALTHCHECK_URL:-https://sshoemake.com/
 readonly STATE_FILE="${BACKUP_DIR}/deploy.state"
 readonly SKIP_DIGEST_VERIFY="${MEAL_PROJECT_SKIP_DIGEST_VERIFY:-0}"
 
-log()  { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+# Logs go to stderr so stdout capture (for example, PULLED_DIGEST) stays clean.
+log()  { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
 die()  { log "ERROR: $*"; exit 1; }
 warn() { log "WARNING: $*"; }
 
@@ -73,17 +74,22 @@ read_state_value() {
 write_state() {
     local current_tag="$1"
     local current_digest="$2"
-    local backup_file="$3"
-    local web_id="$4"
-    local previous_tag="${5:-}"
-    local previous_digest="${6:-}"
+    local rollback_tag="$3"
+    local rollback_digest="$4"
+    local backup_file="$5"
+    local web_id="$6"
+    local previous_tag="${7:-}"
+    local previous_digest="${8:-}"
     local tmp_state
 
     tmp_state="$(mktemp "${BACKUP_DIR}/.deploy_state.XXXXXX")"
     chmod 600 "${tmp_state}"
     cat > "${tmp_state}" <<EOF
+STATE_VERSION=2
 CURRENT_TAG=${current_tag}
 CURRENT_DIGEST=${current_digest}
+ROLLBACK_TAG=${rollback_tag}
+ROLLBACK_DIGEST=${rollback_digest}
 PREVIOUS_TAG=${previous_tag}
 PREVIOUS_DIGEST=${previous_digest}
 BACKUP_FILE=${backup_file}
@@ -169,6 +175,15 @@ MODE="deploy"
 RELEASE_TAG=""
 ROLLBACK_SOURCE_TAG=""
 ROLLBACK_SOURCE_DIGEST=""
+ROLLBACK_TARGET_TAG=""
+ROLLBACK_TARGET_DIGEST=""
+STATE_ROLLBACK_TAG=""
+STATE_ROLLBACK_DIGEST=""
+PRE_DEPLOY_TAG=""
+PRE_DEPLOY_DIGEST=""
+BACKUP_FILE=""
+NEW_WEB_ID=""
+SHOW_WEB_LOGS_ON_ERROR=0
 
 if [[ $# -eq 1 && "$1" == "--rollback" ]]; then
     MODE="rollback"
@@ -194,8 +209,22 @@ if [[ "${MODE}" == "rollback" ]]; then
     ROLLBACK_SOURCE_TAG="$(read_state_value CURRENT_TAG || true)"
     [[ -n "${ROLLBACK_SOURCE_TAG}" ]] || die "No CURRENT_TAG found in ${STATE_FILE}; cannot roll back."
     ROLLBACK_SOURCE_DIGEST="$(read_state_value CURRENT_DIGEST || true)"
-    RELEASE_TAG="$(read_state_value PREVIOUS_TAG || true)"
-    [[ -n "${RELEASE_TAG}" ]] || die "No PREVIOUS_TAG found in ${STATE_FILE}; cannot roll back."
+
+    ROLLBACK_TARGET_TAG="$(read_state_value ROLLBACK_TAG || true)"
+    if [[ -z "${ROLLBACK_TARGET_TAG}" ]]; then
+        # Compatibility with the original v2 state file.
+        ROLLBACK_TARGET_TAG="$(read_state_value PREVIOUS_TAG || true)"
+    fi
+    if [[ -z "${ROLLBACK_TARGET_TAG}" ]]; then
+        die "No rollback target is recorded in ${STATE_FILE}. Deploy a known-good tag explicitly: ./meal_project/compose/deploy.sh vX.Y.Z"
+    fi
+
+    ROLLBACK_TARGET_DIGEST="$(read_state_value ROLLBACK_DIGEST || true)"
+    if [[ -z "${ROLLBACK_TARGET_DIGEST}" ]]; then
+        ROLLBACK_TARGET_DIGEST="$(read_state_value PREVIOUS_DIGEST || true)"
+    fi
+
+    RELEASE_TAG="${ROLLBACK_TARGET_TAG}"
     require_release_tag "${RELEASE_TAG}"
     warn "Rollback requested: ${ROLLBACK_SOURCE_TAG} -> ${RELEASE_TAG}. This assumes database migrations are backward compatible (expand/contract). Destructive migrations cannot be automatically reversed."
 fi
@@ -214,6 +243,54 @@ COMPOSE=(
     -f "${COMPOSE_BASE}"
     -f "${COMPOSE_PROD}"
 )
+
+running_web_tag() {
+    local container="$1" image tag
+
+    [[ -n "${container}" ]] || return 1
+    image="$(docker inspect --format '{{.Config.Image}}' "${container}" 2>/dev/null || true)"
+    [[ -n "${image}" ]] || return 1
+
+    tag="${image#"${IMAGE_REPOSITORY}":}"
+    [[ "${tag}" != "${image}" ]] || return 1
+    [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+
+    printf '%s' "${tag}"
+}
+
+running_web_digest() {
+    local container="$1" image_id repo_digest
+
+    [[ -n "${container}" ]] || return 1
+    image_id="$(docker inspect --format '{{.Image}}' "${container}" 2>/dev/null || true)"
+    [[ -n "${image_id}" ]] || return 1
+
+    repo_digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "${image_id}" 2>/dev/null || true)"
+    if [[ "${repo_digest}" == *@sha256:* ]]; then
+        printf '%s' "${repo_digest##*@}"
+        return 0
+    fi
+
+    [[ "${image_id}" == sha256:* ]] || return 1
+    printf '%s' "${image_id}"
+}
+
+print_web_logs() {
+    local lines="${1:-50}" container="${2:-}" line
+
+    if [[ -z "${container}" ]]; then
+        container="$("${COMPOSE[@]}" ps -q web 2>/dev/null || true)"
+    fi
+    if [[ -z "${container}" ]]; then
+        log "No web container available for log dump."
+        return 0
+    fi
+
+    log "Last ${lines} lines from web container ${container}:"
+    docker logs --tail "${lines}" "${container}" 2>&1 | while IFS= read -r line; do
+        printf '    %s\n' "${line}" >&2
+    done || true
+}
 
 # Prevent overlapping Meal_Project operations.
 mkdir -p -- "${BACKUP_DIR}"
@@ -235,7 +312,24 @@ cleanup() {
         rm -f -- "${TEMP_STATE}"
     fi
 }
-trap cleanup EXIT
+
+on_exit() {
+    local code=$?
+
+    if [[ "${code}" -ne 0 && "${SHOW_WEB_LOGS_ON_ERROR}" == "1" ]]; then
+        print_web_logs 80 "${NEW_WEB_ID:-${WEB_ID:-}}"
+        log "Recovery options:"
+        if [[ -n "${STATE_ROLLBACK_TAG}" && "${STATE_ROLLBACK_TAG}" != "${RELEASE_TAG}" ]]; then
+            log "  ./meal_project/compose/deploy.sh --rollback   # returns to ${STATE_ROLLBACK_TAG}"
+        fi
+        log "  ./meal_project/compose/deploy.sh <known-good-tag>"
+        log "  Database backup: ${BACKUP_FILE:-not created}"
+    fi
+
+    cleanup
+    exit "${code}"
+}
+trap on_exit EXIT
 
 log "Preparing Meal_Project deployment: ${RELEASE_TAG}"
 log "Project directory: ${PROJECT_DIR}"
@@ -268,11 +362,52 @@ WEB_ID="$("${COMPOSE[@]}" ps --status running -q web)"
 [[ -n "${DB_ID}" ]] || die "PostgreSQL service (db) is not running."
 [[ -n "${WEB_ID}" ]] || die "Existing web service is not running; refusing an unattended first deployment."
 
-CURRENT_DEPLOYED_TAG="$(read_state_value CURRENT_TAG || true)"
-CURRENT_DEPLOYED_DIGEST="$(read_state_value CURRENT_DIGEST || true)"
+# Snapshot the currently running release before anything is pulled, migrated,
+# or recreated. This is the state a failed deployment rolls back to.
+PRE_DEPLOY_TAG="$(running_web_tag "${WEB_ID}" || true)"
+PRE_DEPLOY_DIGEST="$(running_web_digest "${WEB_ID}" || true)"
+if [[ -z "${PRE_DEPLOY_TAG}" ]]; then
+    PRE_DEPLOY_TAG="$(read_state_value CURRENT_TAG || true)"
+    PRE_DEPLOY_DIGEST="$(read_state_value CURRENT_DIGEST || true)"
+fi
+
+EXISTING_ROLLBACK_TAG="$(read_state_value ROLLBACK_TAG || true)"
+EXISTING_ROLLBACK_DIGEST="$(read_state_value ROLLBACK_DIGEST || true)"
+if [[ -z "${EXISTING_ROLLBACK_TAG}" ]]; then
+    EXISTING_ROLLBACK_TAG="$(read_state_value PREVIOUS_TAG || true)"
+    EXISTING_ROLLBACK_DIGEST="$(read_state_value PREVIOUS_DIGEST || true)"
+fi
+
 if [[ "${MODE}" == "rollback" ]]; then
-    CURRENT_DEPLOYED_TAG="${ROLLBACK_SOURCE_TAG}"
-    CURRENT_DEPLOYED_DIGEST="${ROLLBACK_SOURCE_DIGEST}"
+    STATE_ROLLBACK_TAG="${ROLLBACK_TARGET_TAG}"
+    STATE_ROLLBACK_DIGEST="${ROLLBACK_TARGET_DIGEST}"
+else
+    STATE_ROLLBACK_TAG="${PRE_DEPLOY_TAG}"
+    STATE_ROLLBACK_DIGEST="${PRE_DEPLOY_DIGEST}"
+    # Redeploying the same tag must not erase an older known-good target.
+    if [[ "${STATE_ROLLBACK_TAG}" == "${RELEASE_TAG}" ]] &&
+       [[ -n "${EXISTING_ROLLBACK_TAG}" && "${EXISTING_ROLLBACK_TAG}" != "${RELEASE_TAG}" ]]; then
+        STATE_ROLLBACK_TAG="${EXISTING_ROLLBACK_TAG}"
+        STATE_ROLLBACK_DIGEST="${EXISTING_ROLLBACK_DIGEST}"
+    fi
+fi
+
+PRE_DEPLOY_BACKUP="$(read_state_value BACKUP_FILE || true)"
+BACKUP_FILE="${PRE_DEPLOY_BACKUP}"
+write_state \
+    "${PRE_DEPLOY_TAG}" \
+    "${PRE_DEPLOY_DIGEST}" \
+    "${STATE_ROLLBACK_TAG}" \
+    "${STATE_ROLLBACK_DIGEST}" \
+    "${PRE_DEPLOY_BACKUP}" \
+    "${WEB_ID}" \
+    "$(read_state_value PREVIOUS_TAG || true)" \
+    "$(read_state_value PREVIOUS_DIGEST || true)"
+
+if [[ -n "${STATE_ROLLBACK_TAG}" ]]; then
+    log "Pre-deploy state saved (rollback target: ${STATE_ROLLBACK_TAG})"
+else
+    warn "Could not determine a rollback target; --rollback will not be available if this deploy fails."
 fi
 
 log "Pre-deployment checks passed."
@@ -310,6 +445,7 @@ log "Running Django migrations with ${RELEASE_TAG}"
     || die "Django migrations failed. The current web container has not been replaced. Review the migration failure and backup before proceeding."
 
 # Recreate only the web service. Do not run compose down or restart the DB.
+SHOW_WEB_LOGS_ON_ERROR=1
 log "Recreating web service"
 "${COMPOSE[@]}" up -d --no-deps --force-recreate web \
     || die "Web service recreation failed. Database backup: ${BACKUP_FILE}"
@@ -350,14 +486,22 @@ else
     warn "MEAL_PROJECT_HEALTHCHECK_URL is not set; public HTTPS verification was skipped."
 fi
 
-PREVIOUS_TAG="${CURRENT_DEPLOYED_TAG}"
-PREVIOUS_DIGEST="${CURRENT_DEPLOYED_DIGEST}"
+PREVIOUS_TAG="${PRE_DEPLOY_TAG}"
+PREVIOUS_DIGEST="${PRE_DEPLOY_DIGEST}"
 if [[ "${PREVIOUS_TAG}" == "${RELEASE_TAG}" ]]; then
     PREVIOUS_TAG="$(read_state_value PREVIOUS_TAG || true)"
     PREVIOUS_DIGEST="$(read_state_value PREVIOUS_DIGEST || true)"
 fi
 
-write_state "${RELEASE_TAG}" "${PULLED_DIGEST}" "${BACKUP_FILE}" "${NEW_WEB_ID}" "${PREVIOUS_TAG}" "${PREVIOUS_DIGEST}"
+write_state \
+    "${RELEASE_TAG}" \
+    "${PULLED_DIGEST}" \
+    "${STATE_ROLLBACK_TAG}" \
+    "${STATE_ROLLBACK_DIGEST}" \
+    "${BACKUP_FILE}" \
+    "${NEW_WEB_ID}" \
+    "${PREVIOUS_TAG}" \
+    "${PREVIOUS_DIGEST}"
 
 log "Deployment completed successfully."
 log "Release:  ${RELEASE_TAG}"
