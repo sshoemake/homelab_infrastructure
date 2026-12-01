@@ -54,6 +54,17 @@ SERVICES = [
         "tag_pattern": re.compile(r"^\d+\.\d+\.\d+$"),
         "match": ("portainer",),
     },
+    {
+        "service": "PostgreSQL",
+        "kind": "versioned",
+        "repository": "library/postgres",
+        "registry": "docker.io",
+        # Scoped to the current major. Widening to r"^\d+\.\d+$" would report
+        # the next major release, which needs a planned pg_upgrade rather than
+        # a drop-in minor image update.
+        "tag_pattern": re.compile(r"^18\.\d+$"),
+        "match": ("myapp-db",),
+    },
 ]
 
 

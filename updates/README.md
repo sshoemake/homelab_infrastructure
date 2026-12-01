@@ -10,8 +10,8 @@ The monitoring system is designed to:
 - Identify currently running application versions.
 - Check container, application, and dependency health.
 - Produce consolidated human-readable and JSON reports.
-- Compare installed versions against available upstream releases (planned).
-- Send notifications when problems or updates are detected (planned).
+- Compare installed versions against available upstream releases.
+- Send notifications when problems or updates are detected.
 
 Monitoring scripts do not deploy updates, restart containers, or modify application
 configuration.
@@ -23,8 +23,8 @@ configuration.
 | Discovery | `discover.sh` / `discover.py` | Discover Docker containers, images, versions, and metadata |
 | Health monitoring | `health.sh` / `health.py` | Check container, application, and dependency health |
 | Consolidated monitoring | `monitor.sh` / `monitor.py` | Combine discovery and health results into one report |
-| Update monitoring | Planned | Compare running versions against upstream releases |
-| Notifications | Planned integration | Deliver consolidated reports and alerts |
+| Update monitoring | `update_check.sh` / `update_check.py` | Compare running versions against upstream releases |
+| Notifications | `notifications/notify.sh` | Deliver consolidated reports and alerts |
 
 ## Discovery
 
@@ -127,6 +127,39 @@ are critical. The `www.sshoemake.com` route is secondary.
   dependency check.
 - Services without Docker healthchecks rely on their application-specific checks.
 
+## Update Monitoring
+
+The update checker compares the running version of each monitored service with
+its upstream release. It is read-only: it does not pull images or change
+containers.
+
+| Service | Upstream | Version source |
+|---|---|---|
+| Home Assistant | GHCR `home-assistant/home-assistant:stable` | OCI version label |
+| Meal Project | GHCR `sshoemake/meal_project` | Highest `vX.Y.Z` release tag |
+| Portainer | Docker Hub `portainer/portainer-ce` | Highest `X.Y.Z` release tag |
+| PostgreSQL | Docker Hub `library/postgres` | Highest `18.x` release tag |
+
+PostgreSQL tracking is scoped to the current major version so a future major
+release (which requires a planned `pg_upgrade`) is not reported as a drop-in
+minor image update. Widen the tag pattern in `update_check.py` when a major
+upgrade is being planned.
+
+To apply a reported PostgreSQL minor update, see the
+[Meal Project deployment guide](../meal_project/compose/README.md#upgrade-postgresql).
+
+### Run the update check
+
+```bash
+~/homelab_infrastructure/updates/update_check.sh
+```
+
+Machine-readable JSON:
+
+```bash
+~/homelab_infrastructure/updates/update_check.sh --json
+```
+
 ## Consolidated Monitoring
 
 The consolidated monitor runs discovery and health monitoring independently,
@@ -213,11 +246,7 @@ sections, along with host, timestamp, status, component results, and the
 
 Planned improvements:
 
-1. Add upstream version discovery for monitored images and applications.
-2. Compare running, configured, and latest available versions.
-3. Integrate the existing infrastructure email notification system.
-4. Schedule a daily monitoring report.
-5. Add lightweight recurring health checks with outage and recovery notifications.
-6. Consider independent monitoring from the Odroid C5.
+1. Add lightweight recurring health checks with outage and recovery notifications.
+2. Consider independent monitoring from the Odroid C5.
 
 Updates will remain informational. Deployment decisions will remain manual.
