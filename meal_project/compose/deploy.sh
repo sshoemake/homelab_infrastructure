@@ -476,6 +476,8 @@ run_db_upgrade() {
     current_version="$(docker exec "${db_id}" sh -ec \
         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "show server_version;"' \
         2>/dev/null | tr -d '[:space:]' || true)"
+    # Debian-packaged builds report "18.7 (Debian 18.7-1.pgdg13+5)".
+    current_version="${current_version%%(*}"
     [[ "${current_version}" =~ ^[0-9]+\.[0-9]+ ]] \
         || die "Could not determine the running PostgreSQL version."
 
@@ -532,6 +534,7 @@ run_db_upgrade() {
     new_version="$(docker exec "${new_db_id}" sh -ec \
         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "show server_version;"' \
         2>/dev/null | tr -d '[:space:]' || true)"
+    new_version="${new_version%%(*}"
     [[ "${new_version}" == "${target_version}" ]] \
         || die "PostgreSQL reports ${new_version:-unknown} after the upgrade, expected ${target_version}. Backup: ${BACKUP_FILE}"
 
