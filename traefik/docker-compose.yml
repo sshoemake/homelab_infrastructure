@@ -2,7 +2,7 @@ name: homelab-traefik
 
 services:
   traefik:
-    image: traefik:v3.6.5
+    image: traefik:${TRAEFIK_VERSION:-v3.6.5}
     container_name: traefik
     restart: unless-stopped
     ports:

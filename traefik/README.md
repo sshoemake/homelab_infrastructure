@@ -15,6 +15,7 @@ proxy.
 - HTTP: port 80
 - HTTPS: port 443
 - Docker network: `traefik_public`
+- Image version: `TRAEFIK_VERSION` in `.env` (defaults to `v3.6.5`)
 - Certificate provider: Let's Encrypt
 - DNS provider: Cloudflare
 

@@ -375,12 +375,14 @@ docker compose config --quiet
 
 #### Upgrade
 
-1. Edit `docker-compose.yml` and change the `traefik` image tag from the
-   current version to the target version, for example:
+1. Edit `.env` and set `TRAEFIK_VERSION` to the target version, for example:
 
-   ```yaml
-   image: traefik:v3.8.0
+   ```bash
+   TRAEFIK_VERSION=v3.8.0
    ```
+
+   The Compose file reads `${TRAEFIK_VERSION:-v3.6.5}`, so keep the version in
+   `.env` rather than editing the tracked `docker-compose.yml`.
 
 2. Recreate only the Traefik container:
 
@@ -417,18 +419,18 @@ docker compose config --quiet
 If the new version fails to start or routes/certificates break, restore the
 previous image and configuration.
 
-1. Restore the previous Compose file from the backup created during preflight,
-   or edit the image tag back to the known-good version. Set `backup_dir` to the
+1. Set `TRAEFIK_VERSION` in `.env` back to the known-good version, or restore
+   the `.env` backup created during preflight. Set `backup_dir` to the
    timestamped directory created during preflight:
 
    ```bash
    cd ~/homelab_infrastructure/traefik
    backup_dir="$HOME/backups/traefik/<timestamp>"
-   cp -a "${backup_dir}/docker-compose.yml" docker-compose.yml
+   cp -a "${backup_dir}/.env" .env
    ```
 
    If the upgrade included other configuration changes, restore those files
-   too (`traefik.yml` and `dynamic/`).
+   too (`docker-compose.yml`, `traefik.yml`, and `dynamic/`).
 
 2. Recreate Traefik with the previous image:
 
@@ -453,6 +455,8 @@ Notes:
 
 - Traefik uses the external `traefik_public` network. Do not recreate it during
   a routine upgrade.
+- `traefik/.env.example` documents `TRAEFIK_VERSION`. Existing hosts that
+  predate the variable fall back to `v3.6.5` until it is added to `.env`.
 - The update checker reports Traefik releases from Docker Hub; use an
   `UPDATE_AVAILABLE` result as the trigger for this manual procedure.
 - Run upgrades during a low-traffic window because Traefik is the only ingress
@@ -464,7 +468,7 @@ File	Purpose	Git
 docker-compose.yml	Container configuration	Yes
 traefik.yml	Static configuration	Yes
 dynamic/	Dynamic configuration	Yes
-.env	Cloudflare API token	No
+.env	Cloudflare API token and Traefik version	No
 data/acme.json	Certificate storage	No
 
 Back up .env and data/acme.json securely.
