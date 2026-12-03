@@ -14,18 +14,19 @@ proxy.
 - LAN address: 192.168.0.112
 - HTTP: port 80
 - HTTPS: port 443
-- Docker network: `compose_public`
+- Docker network: `traefik_public`
 - Certificate provider: Let's Encrypt
 - DNS provider: Cloudflare
 
 ### Network overview
 
 Traefik and web-facing application containers communicate through
-the shared Docker network `compose_public`.
+the shared Docker network `traefik_public`.
 
 Meal Project uses:
-- `compose_public` for reverse proxy access
-- `compose_internal` for private application/database communication
+- `traefik_public` for reverse proxy access
+- an `internal` network defined by its Compose project for private
+  application/database communication
 
 Home Assistant uses host networking and is accessed by Traefik
 through the Odroid M2 host address.
@@ -41,7 +42,8 @@ traefik/
 ├── docker-compose.yml
 ├── traefik.yml
 ├── .env
-├── acme.json
+├── data/
+│   └── acme.json
 ├── dynamic/
 │   └── security-headers.yml
 ├── prepared/
@@ -52,4 +54,6 @@ traefik/
 ## Documentation
 
 - [Deployment Guide](DEPLOYMENT.md) — Initial setup, configuration,
-  deployment, validation, and recovery procedures.
+  deployment, validation, upgrade, and recovery procedures.
+- Manual upgrade steps are documented under
+  [Upgrading Traefik](DEPLOYMENT.md#upgrading-traefik-manual-pinned-image).

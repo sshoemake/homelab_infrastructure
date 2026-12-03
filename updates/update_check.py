@@ -65,6 +65,14 @@ SERVICES = [
         "tag_pattern": re.compile(r"^18\.\d+$"),
         "match": ("myapp-db",),
     },
+    {
+        "service": "Traefik",
+        "kind": "versioned",
+        "repository": "library/traefik",
+        "registry": "docker.io",
+        "tag_pattern": re.compile(r"^v\d+\.\d+\.\d+$"),
+        "match": ("traefik",),
+    },
 ]
 
 

@@ -25,8 +25,8 @@ Traefik provides access to services through a shared Docker network.
 | Component | Purpose |
 |---|---|
 | Traefik | Reverse proxy and HTTPS termination |
-| `compose_public` | Shared network for Traefik and web-facing services |
-| `compose_internal` | Private application/database communication |
+| `traefik_public` | Shared network for Traefik and web-facing services |
+| `internal` | Private, per-application network for application/database communication |
 | Cloudflare | DNS management and DNS challenge authentication |
 | Let's Encrypt | TLS certificate authority |
 
@@ -41,12 +41,13 @@ Only Traefik needs to publish these ports to the host.
 
 ### Application routing
 
-Applications connect to Traefik through the shared `compose_public`
+Applications connect to Traefik through the shared `traefik_public`
 network.
 
 Meal Project uses:
-- `compose_public` for reverse proxy communication.
-- `compose_internal` for private application/database communication.
+- `traefik_public` for reverse proxy communication.
+- an `internal` network defined by its Compose project for private
+  application/database communication.
 
 Home Assistant runs separately using Docker host networking.
 Traefik forwards requests to Home Assistant through the Odroid M2
@@ -139,24 +140,24 @@ chmod 600 .env
 Never commit .env to Git.
 Prepare certificate storage
 Create the Let's Encrypt certificate storage file:
-touch acme.json
-chmod 600 acme.json
+touch data/acme.json
+chmod 600 data/acme.json
 
 
 Traefik uses this file to store certificate and account information.
 
-Do not commit acme.json to Git or delete it during routine
+Do not commit data/acme.json to Git or delete it during routine
 deployments.
 
 6. Create the shared Docker network
-Traefik uses an external Docker network named compose_public.
+Traefik uses an external Docker network named traefik_public.
 
 Check whether it already exists:
-docker network inspect compose_public
+docker network inspect traefik_public
 
 
 If the network does not exist, create it:
-docker network create compose_public
+docker network create traefik_public
 
 
 Verify:
@@ -196,7 +197,7 @@ Confirm that:
 Traefik discovers Docker services through the Docker provider.
 
 Web-facing applications must:
-1. Join the external compose_public network.
+1. Join the external traefik_public network.
 2. Define Traefik routing labels.
 3. Specify the hostname rule.
 4. Specify the HTTPS entrypoint.
@@ -322,8 +323,141 @@ docker compose ps
 docker compose logs --tail=100 traefik
 
 
-Do not delete acme.json or recreate the Docker network during
+Do not delete data/acme.json or recreate the Docker network during
 routine updates.
+
+### Upgrading Traefik (manual, pinned image)
+
+Traefik is upgraded independently of Meal Project and other application
+deployments. Use this procedure for a version change such as `v3.6.5` to
+`v3.8.0`.
+
+#### Preflight
+
+Run these steps from the M2 before changing the image tag.
+
+```bash
+cd ~/homelab_infrastructure/traefik
+docker compose ps
+docker exec traefik traefik version
+docker compose logs --tail=100 traefik
+```
+
+Create a timestamped backup of the configuration and certificate state:
+
+```bash
+backup_dir="$HOME/backups/traefik/$(date '+%Y%m%d_%H%M%S')"
+mkdir -p "$backup_dir"
+cp -a docker-compose.yml traefik.yml dynamic .env "$backup_dir"/
+install -m 600 data/acme.json "$backup_dir/acme.json"
+```
+
+Review the Traefik release and migration notes for the target version. Check
+for changes affecting static configuration, dynamic configuration, Docker
+providers, entrypoints, or certificate resolvers.
+
+Pre-pull the current and target images so rollback does not depend on network
+access:
+
+```bash
+current_image="$(docker inspect --format '{{.Config.Image}}' traefik)"
+target_version="v3.8.0"
+
+docker pull "${current_image}"
+docker pull "traefik:${target_version}"
+```
+
+Validate the Compose configuration:
+
+```bash
+docker compose config --quiet
+```
+
+#### Upgrade
+
+1. Edit `docker-compose.yml` and change the `traefik` image tag from the
+   current version to the target version, for example:
+
+   ```yaml
+   image: traefik:v3.8.0
+   ```
+
+2. Recreate only the Traefik container:
+
+   ```bash
+   cd ~/homelab_infrastructure/traefik
+   docker compose up -d --no-deps --force-recreate traefik
+   ```
+
+3. Verify the upgrade:
+
+   ```bash
+   docker compose ps
+   docker compose logs --tail=200 traefik
+   docker exec traefik traefik version
+   ```
+
+   Then run the infrastructure health check from the repository root and test
+   each public route:
+
+   ```bash
+   cd ~/homelab_infrastructure
+   ./updates/health.sh
+
+   curl -I https://sshoemake.com
+   curl -I https://www.sshoemake.com
+   curl -I https://ha.sshoemake.com
+   ```
+
+   Confirm the Traefik logs show no fatal errors, the Docker provider and file
+   provider load successfully, and Let's Encrypt certificates are present.
+
+#### Rollback
+
+If the new version fails to start or routes/certificates break, restore the
+previous image and configuration.
+
+1. Restore the previous Compose file from the backup created during preflight,
+   or edit the image tag back to the known-good version. Set `backup_dir` to the
+   timestamped directory created during preflight:
+
+   ```bash
+   cd ~/homelab_infrastructure/traefik
+   backup_dir="$HOME/backups/traefik/<timestamp>"
+   cp -a "${backup_dir}/docker-compose.yml" docker-compose.yml
+   ```
+
+   If the upgrade included other configuration changes, restore those files
+   too (`traefik.yml` and `dynamic/`).
+
+2. Recreate Traefik with the previous image:
+
+   ```bash
+   docker compose up -d --no-deps --force-recreate traefik
+   ```
+
+3. Verify the rollback:
+
+   ```bash
+   docker compose ps
+   docker compose logs --tail=200 traefik
+   docker exec traefik traefik version
+   cd ~/homelab_infrastructure
+   ./updates/health.sh
+   ```
+
+4. Keep `data/acme.json` in place. Do not delete or replace certificate storage
+   unless you are following the certificate recovery procedure below.
+
+Notes:
+
+- Traefik uses the external `traefik_public` network. Do not recreate it during
+  a routine upgrade.
+- The update checker reports Traefik releases from Docker Hub; use an
+  `UPDATE_AVAILABLE` result as the trigger for this manual procedure.
+- Run upgrades during a low-traffic window because Traefik is the only ingress
+  for the homelab.
+
 Backups
 Important files to preserve:
 File	Purpose	Git
@@ -331,9 +465,9 @@ docker-compose.yml	Container configuration	Yes
 traefik.yml	Static configuration	Yes
 dynamic/	Dynamic configuration	Yes
 .env	Cloudflare API token	No
-acme.json	Certificate storage	No
+data/acme.json	Certificate storage	No
 
-Back up .env and acme.json securely.
+Back up .env and data/acme.json securely.
 13. Recovery
 Recreate the Traefik container
 If the container needs to be recreated:
@@ -346,16 +480,16 @@ docker compose ps
 docker compose logs --tail=100 traefik
 
 
-Certificate storage should remain intact because acme.json
+Certificate storage should remain intact because data/acme.json
 is maintained outside the container.
 Rebuild on a new host
 When rebuilding the Odroid M2:
 1. Install Docker Engine and Docker Compose.
 2. Clone the infrastructure repository.
 3. Recreate the .env file.
-4. Restore acme.json from a secure backup.
-5. Set acme.json permissions to 600.
-6. Create the external compose_public network.
+4. Restore data/acme.json from a secure backup.
+5. Set data/acme.json permissions to 600.
+6. Create the external traefik_public network.
 7. Validate the Traefik configuration.
 8. Start Traefik.
 9. Verify container health and logs.
@@ -363,7 +497,7 @@ When rebuilding the Odroid M2:
 If the host's LAN IP changes, update router port forwarding and
 any application configurations that reference the old address.
 Certificate recovery
-If acme.json is lost or corrupted:
+If data/acme.json is lost or corrupted:
 1. Stop Traefik.
 2. Check for a valid backup.
 3. Restore the backup if available.
@@ -388,12 +522,12 @@ Check:
 - Port conflicts on 80 or 443.
 Application is not reachable
 docker ps
-docker network inspect compose_public
+docker network inspect traefik_public
 
 
 Confirm:
 - Traefik and the application are running.
-- Both containers are attached to compose_public.
+- Both containers are attached to traefik_public.
 - Traefik labels are correct.
 - Hostname rules are correct.
 - The backend application port is correct.
@@ -406,8 +540,8 @@ Check:
 - Token permissions are correct.
 - Environment variable name matches Compose configuration.
 - DNS zone and domain are correct.
-- acme.json exists.
-- acme.json permissions are 600.
+- data/acme.json exists.
+- data/acme.json permissions are 600.
 - Certificate resolver name matches application labels.
 HTTP works but HTTPS does not
 Verify:
@@ -417,7 +551,7 @@ Verify:
 - The certificate resolver is configured correctly.
 - A valid certificate is available.
 Traefik cannot reach an application
-docker network inspect compose_public
+docker network inspect traefik_public
 
 
 Confirm that both containers share the network.
@@ -436,7 +570,7 @@ sees for Traefik.
 Restart Home Assistant after making changes.
 15. Security considerations
 - Keep Cloudflare API tokens out of Git.
-- Keep acme.json out of Git.
+- Keep data/acme.json out of Git.
 - Restrict permissions on secret files.
 - Use a read-only Docker socket where supported.
 - Avoid exposing application containers directly to the internet.
@@ -447,7 +581,7 @@ Restart Home Assistant after making changes.
 ### Certificate recovery
 
 Traefik stores Let's Encrypt account information, certificates,
-and private keys in `acme.json`.
+and private keys in `data/acme.json`.
 
 If this file is lost or corrupted, certificates cannot be retrieved
 from Cloudflare. However, Traefik can request replacement certificates
@@ -462,17 +596,17 @@ configuration.
    docker compose down
    ```
 2. Preserve the corrupted file if one exists:
-   mv acme.json acme.json.corrupt
+   mv data/acme.json data/acme.json.corrupt
 3. Recreate certificate storage:
-   touch acme.json
-   chmod 600 acme.json
+   touch data/acme.json
+   chmod 600 data/acme.json
 4. Verify that .env still exists and contains the valid
    Cloudflare API token.
 5. Start Traefik:
    docker compose up -d
 6. Monitor certificate activity:
    docker compose logs -f traefik
-7. Verify that acme.json has been populated and test
+7. Verify that data/acme.json has been populated and test
    external HTTPS access.
 Traefik should automatically request new certificates for
 application routers configured with the letsencrypt resolver.
@@ -480,9 +614,9 @@ Important precautions
 - Do not delete Cloudflare DNS records.
 - Do not delete or regenerate the Cloudflare API token unless
   it is invalid or compromised.
-- Do not repeatedly recreate acme.json or restart Traefik.
+- Do not repeatedly recreate data/acme.json or restart Traefik.
 - Let's Encrypt enforces certificate issuance limits.
 - If certificate issuance fails, troubleshoot the DNS challenge
   and Cloudflare authentication before retrying.
-- Restore a valid backup of acme.json instead of requesting
+- Restore a valid backup of data/acme.json instead of requesting
   new certificates whenever possible.
