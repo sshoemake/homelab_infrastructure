@@ -34,6 +34,7 @@ IFS=$'\n\t'
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly PROJECT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+readonly REPO_ROOT="$(cd -- "${PROJECT_DIR}/.." && pwd)"
 readonly COMPOSE_BASE="${PROJECT_DIR}/compose/docker-compose.yml"
 readonly COMPOSE_PROD="${PROJECT_DIR}/compose/docker-compose.prod.yml"
 readonly ENV_FILE="${PROJECT_DIR}/compose/.env.prod"
@@ -47,7 +48,7 @@ readonly SMOKE_COMPOSE_FILE="${PROJECT_DIR}/compose/docker-compose.smoke.yml"
 readonly SMOKE_PROJECT_NAME="meal-project-smoke"
 
 # Traefik is an independent Compose project that shares only traefik_public.
-readonly TRAEFIK_DIR="${PROJECT_DIR}/traefik"
+readonly TRAEFIK_DIR="${REPO_ROOT}/traefik"
 readonly TRAEFIK_COMPOSE_FILE="${TRAEFIK_DIR}/docker-compose.yml"
 readonly TRAEFIK_ENV_FILE="${TRAEFIK_DIR}/.env"
 readonly TRAEFIK_BACKUP_DIR="${TRAEFIK_BACKUP_DIR:-${HOME}/backups/traefik}"
@@ -775,7 +776,7 @@ run_traefik() {
     local target previous backup_dir host_arch image_platform
 
     [[ -f "${TRAEFIK_ENV_FILE}" ]] \
-        || die "Traefik environment file not found: ${TRAEFIK_ENV_FILE}. Create it from traefik/.env.example."
+        || die "Traefik environment file not found: ${TRAEFIK_ENV_FILE}. Create it from ${TRAEFIK_DIR}/.env.example."
     [[ -f "${TRAEFIK_COMPOSE_FILE}" ]] \
         || die "Traefik Compose file not found: ${TRAEFIK_COMPOSE_FILE}."
     [[ -f "${TRAEFIK_DIR}/traefik.yml" ]] \
