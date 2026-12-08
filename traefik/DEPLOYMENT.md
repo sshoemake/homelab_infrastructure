@@ -332,6 +332,29 @@ Traefik is upgraded independently of Meal Project and other application
 deployments. Use this procedure for a version change such as `v3.6.5` to
 `v3.8.0`.
 
+#### Automated helper
+
+The Meal Project deployment script includes a `--traefik` mode that performs the
+pull, recreate, and verify steps below. Set `TRAEFIK_VERSION` in `traefik/.env`,
+then run from the repository root:
+
+```bash
+./meal_project/compose/deploy.sh --traefik
+```
+
+The helper reads the target from `traefik/.env`, writes a timestamped local
+backup under `~/backups/traefik/` (Compose/static/dynamic configuration, `.env`,
+and `data/acme.json`), retains the five most recent backups, pre-pulls the
+running and target images, recreates only the `traefik` container, and verifies
+`traefik version`. If the upgrade fails, it restores the previous version and
+the previous `TRAEFIK_VERSION` value in `.env`.
+
+These backups are local-only. Offsite recovery uses the encrypted archive of the
+live `traefik/.env` and `traefik/data/acme.json` produced by
+[`backups/remote/sync.sh`](../backups/remote/sync.sh), together with the tracked
+configuration in Git. The manual procedure below remains the reference for what
+the helper does and for recovery outside the script.
+
 #### Preflight
 
 Run these steps from the M2 before changing the image tag.

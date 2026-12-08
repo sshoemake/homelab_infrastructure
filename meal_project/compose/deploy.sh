@@ -14,6 +14,10 @@
 # Apply a PostgreSQL minor image upgrade pinned in Compose (backs up first):
 #   ./meal_project/compose/deploy.sh --db-upgrade
 #
+# Upgrade the separately managed Traefik stack to the version pinned in
+# traefik/.env (backs up first and rolls back on failure):
+#   ./meal_project/compose/deploy.sh --traefik
+#
 # Optional public HTTPS check base URL ("/health" and "/" are checked):
 #   MEAL_PROJECT_HEALTHCHECK_URL="https://sshoemake.com" \
 #     ./meal_project/compose/deploy.sh v2.4.0
@@ -42,6 +46,13 @@ readonly SKIP_DIGEST_VERIFY="${MEAL_PROJECT_SKIP_DIGEST_VERIFY:-0}"
 readonly SMOKE_COMPOSE_FILE="${PROJECT_DIR}/compose/docker-compose.smoke.yml"
 readonly SMOKE_PROJECT_NAME="meal-project-smoke"
 
+# Traefik is an independent Compose project that shares only traefik_public.
+readonly TRAEFIK_DIR="${PROJECT_DIR}/traefik"
+readonly TRAEFIK_COMPOSE_FILE="${TRAEFIK_DIR}/docker-compose.yml"
+readonly TRAEFIK_ENV_FILE="${TRAEFIK_DIR}/.env"
+readonly TRAEFIK_BACKUP_DIR="${TRAEFIK_BACKUP_DIR:-${HOME}/backups/traefik}"
+readonly TRAEFIK_BACKUP_KEEP="${TRAEFIK_BACKUP_KEEP:-5}"
+
 # Logs go to stderr so stdout capture (for example, PULLED_DIGEST) stays clean.
 log()  { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
 die()  { log "ERROR: $*"; exit 1; }
@@ -54,12 +65,14 @@ Usage:
   ./meal_project/compose/deploy.sh --rollback
   ./meal_project/compose/deploy.sh --smoke <release-tag>
   ./meal_project/compose/deploy.sh --db-upgrade
+  ./meal_project/compose/deploy.sh --traefik
 
 Examples:
   ./meal_project/compose/deploy.sh v2.4.0
   ./meal_project/compose/deploy.sh --rollback
   ./meal_project/compose/deploy.sh --smoke v2.4.0
   ./meal_project/compose/deploy.sh --db-upgrade
+  ./meal_project/compose/deploy.sh --traefik
 
 The --smoke mode runs the release image with production settings against a
 throwaway PostgreSQL instance on loopback only. It does not touch production
@@ -70,11 +83,20 @@ pinned in Compose (POSTGRES_VERSION in .env.prod). It takes and validates a
 backup first, refuses major-version changes, and leaves the web service running.
 It does not deploy an application release.
 
+The --traefik mode upgrades the separately managed Traefik stack to the version
+pinned in traefik/.env (TRAEFIK_VERSION). It backs up the Traefik configuration
+and certificate storage, pulls the target image, recreates only the Traefik
+container, and verifies the running version. A failed upgrade automatically
+restores the previous version. It retains the five most recent backups under
+~/backups/traefik and does not deploy an application release.
+
 Optional environment variables:
   MEAL_PROJECT_BACKUP_DIR        Backup/state directory (default: ~/backups/meal_project)
   MEAL_PROJECT_HEALTHCHECK_URL   Public HTTPS base URL to check after deployment
   MEAL_PROJECT_SKIP_DIGEST_VERIFY  Set to 1 to bypass image digest verification (emergency only)
   MEAL_PROJECT_SMOKE_PORT        Loopback port for --smoke (default: 8001)
+  TRAEFIK_BACKUP_DIR             Traefik upgrade backup location (default: ~/backups/traefik)
+  TRAEFIK_BACKUP_KEEP            Number of Traefik upgrade backups to retain (default: 5)
 EOF
 }
 
@@ -215,6 +237,8 @@ if [[ $# -eq 1 && "$1" == "--rollback" ]]; then
     MODE="rollback"
 elif [[ $# -eq 1 && "$1" == "--db-upgrade" ]]; then
     MODE="db-upgrade"
+elif [[ $# -eq 1 && "$1" == "--traefik" ]]; then
+    MODE="traefik"
 elif [[ $# -eq 2 && "$1" == "--smoke" ]]; then
     MODE="smoke"
     RELEASE_TAG="$2"
@@ -230,7 +254,7 @@ else
     exit 2
 fi
 
-for command in docker curl flock seq grep mktemp python3; do
+for command in docker curl flock seq grep mktemp python3 awk find sort; do
     command -v "${command}" >/dev/null 2>&1 || die "Required command not found: ${command}"
 done
 
@@ -543,6 +567,316 @@ run_db_upgrade() {
     log "The web service was left running; Django will reconnect on the next request."
 }
 
+#
+# Traefik upgrade mode (--traefik)
+#
+# Traefik is a separately managed Compose project. This mode upgrades it to the
+# version pinned in traefik/.env, taking a local backup and rolling back
+# automatically if the new image does not start correctly.
+#
+
+traefik_compose() {
+    docker compose \
+        --project-directory "${TRAEFIK_DIR}" \
+        --env-file "${TRAEFIK_ENV_FILE}" \
+        -f "${TRAEFIK_COMPOSE_FILE}" \
+        "$@"
+}
+
+running_traefik_version() {
+    local image tag
+
+    docker inspect traefik >/dev/null 2>&1 || return 1
+    image="$(docker inspect --format '{{.Config.Image}}' traefik 2>/dev/null || true)"
+    [[ -n "${image}" ]] || return 1
+
+    tag="${image##*:}"
+    [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    printf '%s' "${tag}"
+}
+
+set_traefik_env_version() {
+    local version="$1" temp_env
+
+    [[ "${version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || die "Invalid Traefik version: ${version}."
+
+    temp_env="$(mktemp "${TRAEFIK_DIR}/.env.XXXXXX")" \
+        || die "Could not create a temporary Traefik environment file."
+    chmod 600 "${temp_env}"
+
+    if ! awk -v version="${version}" '
+        BEGIN { updated = 0 }
+        /^TRAEFIK_VERSION=/ {
+            if (!updated) print "TRAEFIK_VERSION=" version
+            updated = 1
+            next
+        }
+        { print }
+        END {
+            if (!updated) print "TRAEFIK_VERSION=" version
+        }
+    ' "${TRAEFIK_ENV_FILE}" > "${temp_env}"; then
+        rm -f -- "${temp_env}"
+        die "Could not prepare the updated Traefik environment file."
+    fi
+
+    if ! mv -f -- "${temp_env}" "${TRAEFIK_ENV_FILE}"; then
+        rm -f -- "${temp_env}"
+        die "Could not install the updated Traefik environment file."
+    fi
+}
+
+prune_traefik_backups() {
+    local keep="$1" retain total
+    local -a dirs to_remove
+    local name
+
+    [[ "${keep}" =~ ^[0-9]+$ ]] \
+        || die "TRAEFIK_BACKUP_KEEP must be numeric."
+    (( keep >= 1 )) \
+        || die "TRAEFIK_BACKUP_KEEP must be at least 1."
+
+    [[ -d "${TRAEFIK_BACKUP_DIR}" ]] || return 0
+
+    # Keep room for the snapshot that is about to be created.
+    retain=$((keep - 1))
+
+    mapfile -t dirs < <(
+        find "${TRAEFIK_BACKUP_DIR}" -mindepth 1 -maxdepth 1 -type d \
+            -printf '%f\n' \
+            | grep -E '^[0-9]{8}_[0-9]{6}(_[0-9]{2})?$' \
+            | sort
+    )
+
+    total="${#dirs[@]}"
+    (( total > retain )) || return 0
+
+    to_remove=("${dirs[@]:0:total-retain}")
+    for name in "${to_remove[@]}"; do
+        log "Pruning old Traefik backup: ${name}"
+        rm -rf -- "${TRAEFIK_BACKUP_DIR}/${name}"
+    done
+}
+
+create_traefik_backup() {
+    local previous="$1" target="$2" stamp base_dir backup_dir attempt
+
+    mkdir -p -- "${TRAEFIK_BACKUP_DIR}"
+    chmod 700 "${TRAEFIK_BACKUP_DIR}"
+
+    stamp="$(date '+%Y%m%d_%H%M%S')"
+    base_dir="${TRAEFIK_BACKUP_DIR}/${stamp}"
+    backup_dir="${base_dir}"
+    attempt=0
+
+    # Two runs within the same second must not collide.
+    until mkdir -m 700 -- "${backup_dir}" 2>/dev/null; do
+        if [[ -d "${backup_dir}" ]]; then
+            attempt=$((attempt + 1))
+            (( attempt <= 99 )) \
+                || die "Could not create a unique Traefik backup directory under ${TRAEFIK_BACKUP_DIR}."
+            backup_dir="${base_dir}_$(printf '%02d' "${attempt}")"
+        else
+            die "Could not create Traefik backup directory: ${backup_dir}"
+        fi
+    done
+
+    cp -a -- \
+        "${TRAEFIK_COMPOSE_FILE}" \
+        "${TRAEFIK_DIR}/traefik.yml" \
+        "${TRAEFIK_DIR}/dynamic" \
+        "${backup_dir}/" \
+        || die "Could not copy Traefik configuration to ${backup_dir}."
+
+    cp -a -- "${TRAEFIK_ENV_FILE}" "${backup_dir}/.env" \
+        || die "Could not back up ${TRAEFIK_ENV_FILE}."
+    chmod 600 "${backup_dir}/.env"
+
+    cp -a -- "${TRAEFIK_DIR}/data/acme.json" "${backup_dir}/acme.json" \
+        || die "Could not back up ${TRAEFIK_DIR}/data/acme.json."
+    chmod 600 "${backup_dir}/acme.json"
+
+    cat > "${backup_dir}/metadata.txt" <<EOF
+backup_timestamp=${stamp}
+previous_version=${previous}
+target_version=${target}
+EOF
+    chmod 600 "${backup_dir}/metadata.txt"
+
+    printf '%s' "${backup_dir}"
+}
+
+wait_for_traefik_version() {
+    local expected="$1" attempt image reported
+
+    for attempt in $(seq 1 30); do
+        if [[ "$(docker inspect --format '{{.State.Running}}' traefik 2>/dev/null || true)" == "true" ]]; then
+            image="$(docker inspect --format '{{.Config.Image}}' traefik 2>/dev/null || true)"
+            if [[ "${image}" == "traefik:${expected}" ]]; then
+                reported="$(docker exec traefik traefik version 2>/dev/null \
+                    | sed -n 's/^[[:space:]]*Version:[[:space:]]*v\{0,1\}\([0-9][0-9.]*\).*/\1/p' \
+                    | head -n 1 || true)"
+                if [[ "${reported}" == "${expected#v}" ]]; then
+                    printf '%s' "${expected}"
+                    return 0
+                fi
+            fi
+        fi
+        sleep 2
+    done
+
+    return 1
+}
+
+restore_traefik_version() {
+    local previous="$1" backup_dir="$2"
+
+    warn "Rolling Traefik back to ${previous}."
+
+    if ! set_traefik_env_version "${previous}"; then
+        warn "Could not restore TRAEFIK_VERSION=${previous} in ${TRAEFIK_ENV_FILE}."
+        return 1
+    fi
+
+    traefik_compose up -d --no-deps --force-recreate traefik \
+        || warn "Compose reported an error during the Traefik rollback; checking container state anyway."
+
+    if wait_for_traefik_version "${previous}" >/dev/null; then
+        log "Traefik rollback verified: ${previous}"
+        return 0
+    fi
+
+    warn "Traefik rollback could not be verified. Configuration backup: ${backup_dir}"
+    return 1
+}
+
+check_traefik_routes() {
+    local url failed=0
+
+    for url in \
+        "https://sshoemake.com/health" \
+        "https://sshoemake.com/" \
+        "https://www.sshoemake.com/" \
+        "https://ha.sshoemake.com/"; do
+        log "Checking ${url}"
+        if ! curl --fail --silent --show-error --location \
+            --retry 3 --retry-delay 5 --retry-connrefused \
+            --max-time 15 "${url}" >/dev/null; then
+            warn "Public route check failed: ${url}"
+            failed=1
+        fi
+    done
+
+    return "${failed}"
+}
+
+run_traefik() {
+    local target previous backup_dir host_arch image_platform
+
+    [[ -f "${TRAEFIK_ENV_FILE}" ]] \
+        || die "Traefik environment file not found: ${TRAEFIK_ENV_FILE}. Create it from traefik/.env.example."
+    [[ -f "${TRAEFIK_COMPOSE_FILE}" ]] \
+        || die "Traefik Compose file not found: ${TRAEFIK_COMPOSE_FILE}."
+    [[ -f "${TRAEFIK_DIR}/traefik.yml" ]] \
+        || die "Traefik static configuration not found: ${TRAEFIK_DIR}/traefik.yml."
+    [[ -d "${TRAEFIK_DIR}/dynamic" ]] \
+        || die "Traefik dynamic configuration directory not found: ${TRAEFIK_DIR}/dynamic."
+    [[ -f "${TRAEFIK_DIR}/data/acme.json" ]] \
+        || die "Traefik certificate storage not found: ${TRAEFIK_DIR}/data/acme.json."
+
+    target="$(read_env_value "${TRAEFIK_ENV_FILE}" TRAEFIK_VERSION)"
+    [[ "${target}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || die "TRAEFIK_VERSION is missing or invalid in ${TRAEFIK_ENV_FILE}. Expected vMAJOR.MINOR.PATCH."
+
+    if [[ -z "$(read_env_value "${TRAEFIK_ENV_FILE}" TRAEFIK_CF_API_TOKEN)" ]]; then
+        warn "TRAEFIK_CF_API_TOKEN is not set in ${TRAEFIK_ENV_FILE}."
+    fi
+
+    docker network inspect traefik_public >/dev/null 2>&1 \
+        || die "Docker network traefik_public does not exist."
+
+    docker inspect traefik >/dev/null 2>&1 \
+        || die "The Traefik container was not found."
+    [[ "$(docker inspect --format '{{.State.Running}}' traefik 2>/dev/null || true)" == "true" ]] \
+        || die "The Traefik container is not running."
+
+    previous="$(running_traefik_version || true)"
+    [[ -n "${previous}" ]] \
+        || die "Could not determine the running Traefik version from the container image."
+
+    if [[ "${previous}" == "${target}" ]]; then
+        log "Traefik is already running ${target}; nothing to do."
+        return 0
+    fi
+
+    log "Traefik upgrade: ${previous} -> ${target} (target from ${TRAEFIK_ENV_FILE})"
+
+    traefik_compose config --quiet \
+        || die "Traefik Compose configuration validation failed."
+
+    mkdir -p -- "${TRAEFIK_BACKUP_DIR}"
+    chmod 700 "${TRAEFIK_BACKUP_DIR}"
+
+    prune_traefik_backups "${TRAEFIK_BACKUP_KEEP}"
+
+    backup_dir="$(create_traefik_backup "${previous}" "${target}")" \
+        || die "Traefik configuration backup failed; no changes were made."
+    log "Traefik configuration backed up: ${backup_dir}"
+
+    # Ensure the running image is available locally so rollback does not depend
+    # on network access.
+    if ! docker image inspect "traefik:${previous}" >/dev/null 2>&1; then
+        log "Pulling previous Traefik image for rollback: traefik:${previous}"
+        docker pull "traefik:${previous}" \
+            || die "Could not retrieve the previous Traefik image; no changes were made."
+    fi
+
+    log "Pulling traefik:${target}"
+    traefik_compose pull traefik \
+        || die "Traefik image pull failed; the running proxy was not changed."
+
+    case "$(uname -m)" in
+        aarch64|arm64) host_arch="arm64" ;;
+        x86_64|amd64)  host_arch="amd64" ;;
+        *)             host_arch="$(uname -m)" ;;
+    esac
+    image_platform="$(docker image inspect "traefik:${target}" --format '{{.Os}}/{{.Architecture}}' 2>/dev/null || true)"
+    [[ "${image_platform}" == "linux/${host_arch}" ]] \
+        || die "Pulled Traefik image platform ${image_platform:-unknown} does not match host linux/${host_arch}; the running proxy was not changed."
+
+    log "Recreating the Traefik container"
+    if ! traefik_compose up -d --no-deps --force-recreate traefik; then
+        warn "Traefik recreation failed."
+        traefik_compose logs --tail=100 traefik >&2 || true
+        if restore_traefik_version "${previous}" "${backup_dir}"; then
+            die "Traefik upgrade failed; previous version ${previous} was restored. Backup: ${backup_dir}"
+        fi
+        die "Traefik upgrade and automatic rollback both failed. Backup: ${backup_dir}. Manual recovery required."
+    fi
+
+    if ! wait_for_traefik_version "${target}" >/dev/null; then
+        warn "Traefik did not report the expected version ${target}."
+        traefik_compose logs --tail=100 traefik >&2 || true
+        if restore_traefik_version "${previous}" "${backup_dir}"; then
+            die "Traefik upgrade verification failed; previous version ${previous} was restored. Backup: ${backup_dir}"
+        fi
+        die "Traefik upgrade verification and automatic rollback both failed. Backup: ${backup_dir}. Manual recovery required."
+    fi
+
+    log "Traefik ${target} is running."
+
+    if ! check_traefik_routes; then
+        warn "One or more public routes did not respond; run ./updates/health.sh to investigate."
+    fi
+
+    log "Traefik upgrade completed successfully."
+    log "Previous version: ${previous}"
+    log "Installed version: ${target}"
+    log "Backup:          ${backup_dir}"
+    log "Certificate storage (data/acme.json) and the traefik_public network were preserved."
+}
+
 # Prevent overlapping Meal_Project operations.
 mkdir -p -- "${BACKUP_DIR}"
 chmod 700 "${BACKUP_DIR}"
@@ -596,6 +930,11 @@ fi
 
 if [[ "${MODE}" == "smoke" ]]; then
     run_smoke
+    exit 0
+fi
+
+if [[ "${MODE}" == "traefik" ]]; then
+    run_traefik
     exit 0
 fi
 

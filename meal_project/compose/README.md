@@ -8,7 +8,7 @@ for Meal Project. Application code, CI, and releases live in the
 
 | File | Purpose |
 |---|---|
-| `deploy.sh` | Deploy a release, roll back, smoke-test, or upgrade PostgreSQL |
+| `deploy.sh` | Deploy a release, roll back, smoke-test, upgrade PostgreSQL, or upgrade Traefik |
 | `docker-compose.yml` | Base services: PostgreSQL and its data volume |
 | `docker-compose.prod.yml` | Production overlay: web image, Traefik, internal network |
 | `docker-compose.smoke.yml` | Disposable pre-deploy smoke environment |
@@ -37,8 +37,9 @@ Run from the repository root:
 ```
 
 The script verifies the release digest, backs up PostgreSQL, runs migrations,
-recreates only `web`, and checks the public HTTPS endpoint. It does not change
-the PostgreSQL image and does not restart Traefik.
+recreates only `web`, and checks the public HTTPS endpoint. The default release
+deploy does not change the PostgreSQL image and does not restart Traefik (use
+`--traefik` for a Traefik upgrade).
 
 ## Roll back
 
@@ -99,6 +100,41 @@ docker compose \
 
 The backup can also be restored with the scripts in
 [`backups/meal_project/`](../../backups/meal_project/).
+
+## Upgrade Traefik
+
+Traefik is a separate Compose project. The `--traefik` mode upgrades it to the
+version pinned in `traefik/.env` without touching the Meal Project stack.
+
+Set `TRAEFIK_VERSION` in `traefik/.env` (keep the `v` prefix):
+
+```dotenv
+TRAEFIK_VERSION=v3.8.1
+```
+
+Then run from the repository root:
+
+```bash
+./meal_project/compose/deploy.sh --traefik
+```
+
+The mode:
+
+- validates the Traefik Compose configuration and requires the existing
+  `traefik` container to be running,
+- copies `docker-compose.yml`, `traefik.yml`, `dynamic/`, `.env`, and
+  `data/acme.json` to `~/backups/traefik/<timestamp>/`,
+- retains the five most recent backups (`TRAEFIK_BACKUP_KEEP`),
+- pre-pulls the running image and the target image and checks the target
+  platform,
+- recreates only `traefik` and confirms `traefik version` reports the target,
+- automatically restores the previous image and `.env` value if the upgrade
+  fails.
+
+Upgrade backups are intentionally local-only. Offsite recovery relies on the
+age-encrypted archive of the live `traefik/.env` and `traefik/data/acme.json`
+created by [`backups/remote/sync.sh`](../../backups/remote/sync.sh), plus the
+tracked Compose, static, and dynamic configuration in Git.
 
 ## Update monitoring
 
