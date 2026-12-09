@@ -46,7 +46,40 @@ The existing Home Assistant configuration remains outside the repository. Remote
 - `meal_project/compose/` — Meal Project Compose configurations and deployment helpers
 - `notifications/` — Backup notification script and mail configuration example
 - `portainer/` — Portainer CE Compose configuration and deployment helper
+- `scripts/` — Local validation helper and pre-commit workflow
 - `traefik/` — Reverse proxy Compose configuration, static and dynamic settings, and deployment documentation
+
+## Local validation
+
+Run the repository checks before committing or deploying:
+
+```bash
+./scripts/check.sh
+```
+
+The script is read-only and needs no Docker. It runs `bash -n`, ShellCheck (when installed), Python syntax checks, whitespace and conflict-marker checks, executable-bit checks, and each deploy script's `--check` path preflight.
+
+`--host` additionally requires the host-only `.env` files, so run it on the M2 rather than a fresh checkout:
+
+```bash
+./scripts/check.sh --host
+```
+
+Each deploy script exposes the path preflight directly:
+
+```bash
+./portainer/deploy.sh --check
+./meal_project/compose/deploy.sh --check --host
+./homeassistant/deploy.sh --check --host
+```
+
+Enable the tracked pre-commit hook once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+ShellCheck is optional locally; install it with `brew install shellcheck` or `apt install shellcheck`. Use `--strict` to make a missing tool or any warning fatal.
 
 ## Backup architecture
 

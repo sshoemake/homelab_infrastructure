@@ -335,19 +335,22 @@ deployments. Use this procedure for a version change such as `v3.6.5` to
 #### Automated helper
 
 The Meal Project deployment script includes a `--traefik` mode that performs the
-pull, recreate, and verify steps below. Set `TRAEFIK_VERSION` in `traefik/.env`,
-then run from the repository root:
+pull, recreate, and verify steps below. Pass the target version, and the helper
+updates `TRAEFIK_VERSION` in `traefik/.env` as part of the upgrade:
 
 ```bash
-./meal_project/compose/deploy.sh --traefik
+./meal_project/compose/deploy.sh --traefik v3.8.0
 ```
 
-The helper reads the target from `traefik/.env`, writes a timestamped local
-backup under `~/backups/traefik/` (Compose/static/dynamic configuration, `.env`,
-and `data/acme.json`), retains the five most recent backups, pre-pulls the
-running and target images, recreates only the `traefik` container, and verifies
-`traefik version`. If the upgrade fails, it restores the previous version and
-the previous `TRAEFIK_VERSION` value in `.env`.
+Omit the version to use the value already pinned in `traefik/.env`. Add `--yes`
+to skip the confirmation prompt for unattended use.
+
+The helper writes a timestamped local backup under `~/backups/traefik/`
+(Compose/static/dynamic configuration, `.env`, and `data/acme.json`), retains
+the five most recent backups, pre-pulls the running and target images, recreates
+only the `traefik` container, and verifies `traefik version`. If the upgrade
+fails, it restores the previous version and the previous `TRAEFIK_VERSION`
+value in `.env`.
 
 These backups are local-only. Offsite recovery uses the encrypted archive of the
 live `traefik/.env` and `traefik/data/acme.json` produced by
@@ -398,14 +401,15 @@ docker compose config --quiet
 
 #### Upgrade
 
-1. Edit `.env` and set `TRAEFIK_VERSION` to the target version, for example:
+1. Set `TRAEFIK_VERSION` to the target version in `.env`, for example:
 
    ```bash
    TRAEFIK_VERSION=v3.8.0
    ```
 
-   The Compose file reads `${TRAEFIK_VERSION:-v3.6.5}`, so keep the version in
-   `.env` rather than editing the tracked `docker-compose.yml`.
+   The `--traefik <version>` helper updates `.env` for you. The Compose file
+   reads `${TRAEFIK_VERSION:-v3.6.5}`, so keep the version in `.env` rather than
+   editing the tracked `docker-compose.yml`.
 
 2. Recreate only the Traefik container:
 

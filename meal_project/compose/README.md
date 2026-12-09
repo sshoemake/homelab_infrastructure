@@ -28,6 +28,18 @@ the next deploy; only `.env.example` is tracked in Git. Compose fails closed if
 `POSTGRES_VERSION` is missing, so a deploy cannot silently fall back to a
 floating tag.
 
+## Validate paths before deploying
+
+```bash
+./meal_project/compose/deploy.sh --check
+```
+
+Validates the Compose files, the separate Traefik configuration, and the
+environment templates without Docker, `flock`, or a TTY. This catches broken
+path constants before touching production. Add `--host` on the M2 to also
+require `.env.prod` and `traefik/.env`. The repository-wide
+`./scripts/check.sh` runs this along with syntax, ShellCheck, and Python checks.
+
 ## Deploy a release
 
 Run from the repository root:
@@ -40,6 +52,15 @@ The script verifies the release digest, backs up PostgreSQL, runs migrations,
 recreates only `web`, and checks the public HTTPS endpoint. The default release
 deploy does not change the PostgreSQL image and does not restart Traefik (use
 `--traefik` for a Traefik upgrade).
+
+Modes that change production ask for confirmation before doing so. Pass `--yes`
+to skip the prompt; when stdin is not a TTY (for example under cron),
+confirmation is skipped automatically. `--smoke` is isolated from production and
+does not prompt.
+
+```bash
+./meal_project/compose/deploy.sh v2.4.0 --yes
+```
 
 ## Roll back
 
@@ -63,8 +84,15 @@ Override the port with `MEAL_PROJECT_SMOKE_PORT`.
 
 ## Upgrade PostgreSQL
 
-PostgreSQL is pinned by minor version in `.env.prod`. Change
-`POSTGRES_VERSION`, then apply it:
+PostgreSQL is pinned by minor version in `.env.prod`. Pass the target version to
+`--db-upgrade`, and the script updates `POSTGRES_VERSION` as part of the
+upgrade:
+
+```bash
+./meal_project/compose/deploy.sh --db-upgrade 18.8
+```
+
+Omit the version to apply whatever is already pinned:
 
 ```bash
 ./meal_project/compose/deploy.sh --db-upgrade
@@ -72,12 +100,15 @@ PostgreSQL is pinned by minor version in `.env.prod`. Change
 
 The mode:
 
-- reads the target image from the Compose configuration,
+- validates the target `X.Y` version and, when supplied, updates
+  `POSTGRES_VERSION` in `.env.prod`,
 - refuses a major-version change (major upgrades require `pg_upgrade` and are
   not automated),
 - writes and validates a custom-format backup under `~/backups/meal_project/`,
 - recreates only `db`, waits for it to become healthy, and confirms the running
   `server_version`,
+- on failure restores `POSTGRES_VERSION` to the running version and recreates
+  the previous `db`,
 - leaves `web` running; Django reconnects on the next request.
 
 Normal `deploy.sh vX.Y.Z` runs do not recreate PostgreSQL. A new
@@ -85,34 +116,22 @@ Normal `deploy.sh vX.Y.Z` runs do not recreate PostgreSQL. A new
 `db` service is recreated manually). The update checker keeps reporting the
 minor update until that happens.
 
-If the new image fails to start, the data volume is unchanged. Set
-`POSTGRES_VERSION` back to the previous minor, then recreate `db`:
-
-```bash
-docker compose \
-  --project-directory meal_project \
-  --env-file meal_project/compose/.env.prod \
-  -p compose \
-  -f meal_project/compose/docker-compose.yml \
-  -f meal_project/compose/docker-compose.prod.yml \
-  up -d --no-deps db
-```
-
-The backup can also be restored with the scripts in
+If automatic rollback cannot be verified, the script reports that manual
+recovery is required. The validated backup can be restored with the scripts in
 [`backups/meal_project/`](../../backups/meal_project/).
 
 ## Upgrade Traefik
 
-Traefik is a separate Compose project. The `--traefik` mode upgrades it to the
-version pinned in `traefik/.env` without touching the Meal Project stack.
+Traefik is a separate Compose project. The `--traefik` mode upgrades it without
+touching the Meal Project stack. Pass the target `vX.Y.Z` version (keep the `v`
+prefix), and the script updates `TRAEFIK_VERSION` in `traefik/.env` as part of
+the upgrade:
 
-Set `TRAEFIK_VERSION` in `traefik/.env` (keep the `v` prefix):
-
-```dotenv
-TRAEFIK_VERSION=v3.8.1
+```bash
+./meal_project/compose/deploy.sh --traefik v3.8.1
 ```
 
-Then run from the repository root:
+Omit the version to apply whatever is already pinned in `traefik/.env`:
 
 ```bash
 ./meal_project/compose/deploy.sh --traefik
@@ -120,6 +139,8 @@ Then run from the repository root:
 
 The mode:
 
+- validates the target version and, when supplied, updates `TRAEFIK_VERSION` in
+  `traefik/.env`,
 - validates the Traefik Compose configuration and requires the existing
   `traefik` container to be running,
 - copies `docker-compose.yml`, `traefik.yml`, `dynamic/`, `.env`, and
@@ -130,6 +151,8 @@ The mode:
 - recreates only `traefik` and confirms `traefik version` reports the target,
 - automatically restores the previous image and `.env` value if the upgrade
   fails.
+
+Add `--yes` to skip the confirmation prompt for unattended use.
 
 Upgrade backups are intentionally local-only. Offsite recovery relies on the
 age-encrypted archive of the live `traefik/.env` and `traefik/data/acme.json`

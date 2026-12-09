@@ -97,6 +97,14 @@ https://<M2-LAN-address>:9443
 
 Run commands from the repository root.
 
+### Validate paths before deploying
+
+```bash
+./portainer/deploy.sh --check
+```
+
+Validates the Compose file and environment template without Docker, `flock`, or a TTY. Add `--host` on the M2 to also require the local `compose/.env`. The repository-wide `./scripts/check.sh` runs this along with syntax, ShellCheck, and Python checks.
+
 ### Show help
 
 ```bash
@@ -127,7 +135,8 @@ This command does not pull an image or change the running container.
 ./portainer/deploy.sh
 ```
 
-Displays the available stable versions and asks you to select one. The script then asks for confirmation before making changes.
+Displays the available stable versions and asks you to select one. Selecting a
+version is the confirmation for this flow; no second prompt is shown.
 
 ### Deploy a specific version
 
@@ -135,7 +144,16 @@ Displays the available stable versions and asks you to select one. The script th
 ./portainer/deploy.sh 2.46.0
 ```
 
-Replace `2.46.0` with the exact stable version you intend to deploy. The script validates the version format and asks for confirmation.
+Replace `2.46.0` with the exact stable version you intend to deploy. The script
+validates the version format and asks for confirmation.
+
+Add `--yes` to skip the confirmation prompt. This is intended for scripts and
+cron; without a TTY the prompt is also skipped automatically:
+
+```bash
+./portainer/deploy.sh 2.46.0 --yes
+./portainer/deploy.sh upgrade --yes
+```
 
 Do not assume that a version exists just because it matches the version format; Docker Hub must have the corresponding image tag for the pull to succeed.
 
@@ -147,7 +165,7 @@ For a selected version, the script:
 2. Creates the Portainer deployment lock directory and obtains an exclusive `flock` lock. The default lock file is:
    `~/backups/portainer/portainer-deploy.lock`
 3. Confirms that the existing Portainer container exists and is running.
-4. Shows the configured, running, and selected versions and requests confirmation.
+4. Shows the configured, running, and selected versions and requests confirmation (`--yes` or a non-interactive TTY skips this).
 5. Validates the Compose configuration.
 6. Pulls the selected image directly from Docker Hub **before changing the live container**.
 7. Updates `compose/.env` to the selected version.
@@ -157,13 +175,20 @@ For a selected version, the script:
 
 The deployment does not run `docker compose down`, does not remove the external `portainer_data` volume, and does not recreate unrelated services.
 
-### Current failure-handling limitation
+### Failure handling
 
-If the image pull fails, the script exits before changing `.env` or replacing the running container.
+If the image pull fails, the script exits before changing `.env` or replacing
+the running container.
 
-If the Compose recreation command itself fails, the current script restores the previous version setting in `.env`, but it does **not** automatically guarantee that the previous container has been restored. If the replacement container fails its later running-state check, the script reports an error but does not perform an automatic rollback.
+If the Compose recreation command or the post-deployment running-state check
+fails, the script attempts an automatic rollback: it restores the previous
+version in `.env` (from a temporary backup), ensures the previous image is
+available locally, and recreates the container on that version. The rollback is
+verified through the same container image and API version checks.
 
-After any deployment error, inspect the configuration, container state, and logs before retrying:
+If the rollback cannot be verified, the script reports that manual recovery is
+required. After any deployment error, inspect the configuration, container
+state, and logs before retrying:
 
 ```bash
 ./portainer/deploy.sh status
@@ -213,7 +238,7 @@ Losing Portainer's data volume does not, by itself, delete the other Docker cont
 2. From the repository root, run `./portainer/deploy.sh versions`.
 3. Run `./portainer/deploy.sh status` and confirm the configured and running versions agree.
 4. Deploy the selected version interactively or by exact tag.
-5. Confirm the deployment when prompted.
+5. Confirm the deployment when prompted, or pass `--yes` for unattended use.
 6. Verify the version, container state, volume, and web interface.
 7. If anything fails, inspect the container and logs before taking further action.
 

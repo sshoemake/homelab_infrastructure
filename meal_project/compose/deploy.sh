@@ -3,20 +3,27 @@
 # Deploy a versioned Meal_Project release to the Odroid host.
 #
 # Run from the infrastructure repository root:
-#   ./meal_project/compose/deploy.sh v2.4.0
+#   ./meal_project/compose/deploy.sh v2.4.0 [--yes]
 #
 # Roll back to the previously deployed release recorded in state:
-#   ./meal_project/compose/deploy.sh --rollback
+#   ./meal_project/compose/deploy.sh --rollback [--yes]
 #
 # Opt-in pre-deploy smoke test against a throwaway database on loopback:
 #   ./meal_project/compose/deploy.sh --smoke v2.4.0
 #
-# Apply a PostgreSQL minor image upgrade pinned in Compose (backs up first):
-#   ./meal_project/compose/deploy.sh --db-upgrade
+# Apply a PostgreSQL minor image upgrade, optionally updating the pinned
+# POSTGRES_VERSION in .env.prod (backs up first and rolls back on failure):
+#   ./meal_project/compose/deploy.sh --db-upgrade [X.Y] [--yes]
 #
-# Upgrade the separately managed Traefik stack to the version pinned in
-# traefik/.env (backs up first and rolls back on failure):
-#   ./meal_project/compose/deploy.sh --traefik
+# Upgrade the separately managed Traefik stack, optionally updating the pinned
+# TRAEFIK_VERSION in traefik/.env (backs up first and rolls back on failure):
+#   ./meal_project/compose/deploy.sh --traefik [vX.Y.Z] [--yes]
+#
+# Validate repository paths and required files without Docker or a TTY:
+#   ./meal_project/compose/deploy.sh --check [--host]
+#
+# Show all options:
+#   ./meal_project/compose/deploy.sh --help
 #
 # Optional public HTTPS check base URL ("/health" and "/" are checked):
 #   MEAL_PROJECT_HEALTHCHECK_URL="https://sshoemake.com" \
@@ -59,37 +66,137 @@ log()  { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
 die()  { log "ERROR: $*"; exit 1; }
 warn() { log "WARNING: $*"; }
 
+ASSUME_YES=0
+
+confirm() {
+    local prompt="$1" answer
+
+    # Non-interactive runs (cron, pipelines) and --yes always proceed.
+    [[ "${ASSUME_YES}" == "1" ]] && return 0
+    [[ -t 0 ]] || return 0
+
+    read -r -p "${prompt} [y/N] " answer
+    [[ "${answer}" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+CHECK_FAILURES=0
+
+check_ok()   { printf '  ok   %s\n' "$*"; }
+check_skip() { printf '  skip %s\n' "$*"; }
+check_fail() {
+    printf '  FAIL %s\n' "$*" >&2
+    CHECK_FAILURES=$((CHECK_FAILURES + 1))
+}
+
+check_repo_path() {
+    local label="$1" path="$2" kind="$3"
+
+    case "${path}" in
+        "${REPO_ROOT}"/*) ;;
+        *) check_fail "${label} is outside the repository: ${path}"; return 0 ;;
+    esac
+
+    if [[ "${kind}" == "dir" && -d "${path}" ]]; then
+        check_ok "${label}: ${path}"
+    elif [[ "${kind}" == "file" && -f "${path}" ]]; then
+        check_ok "${label}: ${path}"
+    else
+        check_fail "${label} not found: ${path}"
+    fi
+}
+
+check_repo_file() { check_repo_path "$1" "$2" file; }
+check_repo_dir()  { check_repo_path "$1" "$2" dir; }
+
+# Validate repository assets without Docker, a TTY, or host-only files.
+# --host additionally requires the local .env files that only exist on the M2.
+preflight_check() {
+    local host_mode="${1:-0}"
+
+    CHECK_FAILURES=0
+    log "Meal_Project preflight check"
+    log "Repository: ${REPO_ROOT}"
+
+    check_repo_file "Compose base" "${COMPOSE_BASE}"
+    check_repo_file "Compose production overlay" "${COMPOSE_PROD}"
+    check_repo_file "Compose smoke override" "${SMOKE_COMPOSE_FILE}"
+    check_repo_file "Environment example" "${PROJECT_DIR}/compose/.env.example"
+
+    check_repo_dir "Traefik directory" "${TRAEFIK_DIR}"
+    check_repo_file "Traefik compose file" "${TRAEFIK_COMPOSE_FILE}"
+    check_repo_file "Traefik static configuration" "${TRAEFIK_DIR}/traefik.yml"
+    check_repo_dir "Traefik dynamic configuration" "${TRAEFIK_DIR}/dynamic"
+    check_repo_file "Traefik environment example" "${TRAEFIK_DIR}/.env.example"
+
+    if [[ "${host_mode}" == "1" ]]; then
+        check_repo_file "Production environment file" "${ENV_FILE}"
+        check_repo_file "Traefik environment file" "${TRAEFIK_ENV_FILE}"
+    else
+        if [[ -f "${ENV_FILE}" ]]; then
+            check_ok "Production environment file: ${ENV_FILE}"
+        else
+            check_skip "Production environment file is host-only: ${ENV_FILE}"
+        fi
+        if [[ -f "${TRAEFIK_ENV_FILE}" ]]; then
+            check_ok "Traefik environment file: ${TRAEFIK_ENV_FILE}"
+        else
+            check_skip "Traefik environment file is host-only: ${TRAEFIK_ENV_FILE}"
+        fi
+    fi
+
+    if [[ "${CHECK_FAILURES}" -gt 0 ]]; then
+        printf 'Preflight failed: %s problem(s).\n' "${CHECK_FAILURES}" >&2
+        return 1
+    fi
+
+    log "Preflight OK."
+    return 0
+}
+
 usage() {
     cat <<'EOF'
 Usage:
-  ./meal_project/compose/deploy.sh <release-tag>
-  ./meal_project/compose/deploy.sh --rollback
+  ./meal_project/compose/deploy.sh <release-tag> [--yes]
+  ./meal_project/compose/deploy.sh --rollback [--yes]
   ./meal_project/compose/deploy.sh --smoke <release-tag>
-  ./meal_project/compose/deploy.sh --db-upgrade
-  ./meal_project/compose/deploy.sh --traefik
+  ./meal_project/compose/deploy.sh --db-upgrade [X.Y] [--yes]
+  ./meal_project/compose/deploy.sh --traefik [vX.Y.Z] [--yes]
+  ./meal_project/compose/deploy.sh --check [--host]
+  ./meal_project/compose/deploy.sh --help
+
+Flags:
+  --yes    Skip the confirmation prompt (for scripts and cron). Without a TTY,
+           confirmation is also skipped automatically.
+  --check  Validate repository paths and required files, then exit. It does not
+           need Docker, flock, or a TTY.
+  --host   With --check, also require the host-only .env files.
 
 Examples:
   ./meal_project/compose/deploy.sh v2.4.0
   ./meal_project/compose/deploy.sh --rollback
   ./meal_project/compose/deploy.sh --smoke v2.4.0
-  ./meal_project/compose/deploy.sh --db-upgrade
-  ./meal_project/compose/deploy.sh --traefik
+  ./meal_project/compose/deploy.sh --db-upgrade 18.7
+  ./meal_project/compose/deploy.sh --traefik v3.8.0
+  ./meal_project/compose/deploy.sh --traefik v3.8.0 --yes
 
 The --smoke mode runs the release image with production settings against a
 throwaway PostgreSQL instance on loopback only. It does not touch production
 and tears itself down when finished.
 
-The --db-upgrade mode recreates only the PostgreSQL service using the image
-pinned in Compose (POSTGRES_VERSION in .env.prod). It takes and validates a
-backup first, refuses major-version changes, and leaves the web service running.
-It does not deploy an application release.
+The --db-upgrade mode recreates only the PostgreSQL service. Pass the target
+X.Y version (for example 18.7) to update POSTGRES_VERSION in .env.prod as part
+of the upgrade, or omit it to use the version already pinned there. It takes
+and validates a backup first, refuses major-version changes, and leaves the web
+service running. It does not deploy an application release.
 
-The --traefik mode upgrades the separately managed Traefik stack to the version
-pinned in traefik/.env (TRAEFIK_VERSION). It backs up the Traefik configuration
-and certificate storage, pulls the target image, recreates only the Traefik
-container, and verifies the running version. A failed upgrade automatically
-restores the previous version. It retains the five most recent backups under
-~/backups/traefik and does not deploy an application release.
+The --traefik mode upgrades the separately managed Traefik stack. Pass the
+target vX.Y.Z version to update TRAEFIK_VERSION in traefik/.env as part of the
+upgrade, or omit it to use the version already pinned there. It backs up the
+Traefik configuration and certificate storage, pulls the target image,
+recreates only the Traefik container, and verifies the running version. A
+failed upgrade automatically restores the previous version. It retains the five
+most recent backups under ~/backups/traefik and does not deploy an application
+release.
 
 Optional environment variables:
   MEAL_PROJECT_BACKUP_DIR        Backup/state directory (default: ~/backups/meal_project)
@@ -219,7 +326,6 @@ verify_pulled_digest() {
 MODE="deploy"
 RELEASE_TAG=""
 ROLLBACK_SOURCE_TAG=""
-ROLLBACK_SOURCE_DIGEST=""
 ROLLBACK_TARGET_TAG=""
 ROLLBACK_TARGET_DIGEST=""
 STATE_ROLLBACK_TAG=""
@@ -234,26 +340,90 @@ SMOKE_CONTAINER=""
 TEMP_SMOKE_DIR=""
 SMOKE_COMPOSE=()
 
-if [[ $# -eq 1 && "$1" == "--rollback" ]]; then
-    MODE="rollback"
-elif [[ $# -eq 1 && "$1" == "--db-upgrade" ]]; then
-    MODE="db-upgrade"
-elif [[ $# -eq 1 && "$1" == "--traefik" ]]; then
-    MODE="traefik"
-elif [[ $# -eq 2 && "$1" == "--smoke" ]]; then
-    MODE="smoke"
-    RELEASE_TAG="$2"
-    require_release_tag "${RELEASE_TAG}"
-elif [[ $# -eq 1 && "$1" == "--smoke" ]]; then
-    usage
-    exit 2
-elif [[ $# -eq 1 ]]; then
-    RELEASE_TAG="$1"
-    require_release_tag "${RELEASE_TAG}"
-else
-    usage
-    exit 2
+DB_TARGET_VERSION=""
+TRAEFIK_TARGET_VERSION=""
+DB_PREVIOUS_PIN=""
+DB_PIN_APPLIED=0
+
+mode_flag=""
+positional=()
+CHECK_ONLY=0
+CHECK_HOST=0
+
+for arg in "$@"; do
+    case "${arg}" in
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        --yes)
+            ASSUME_YES=1
+            ;;
+        --check)
+            CHECK_ONLY=1
+            ;;
+        --host)
+            CHECK_HOST=1
+            ;;
+        --rollback|--db-upgrade|--traefik|--smoke)
+            [[ -z "${mode_flag}" ]] || { usage >&2; exit 2; }
+            mode_flag="${arg}"
+            ;;
+        --*)
+            die "Unknown option: ${arg}. Run --help for usage."
+            ;;
+        *)
+            positional+=("${arg}")
+            ;;
+    esac
+done
+
+if [[ "${CHECK_HOST}" == "1" && "${CHECK_ONLY}" != "1" ]]; then
+    die "--host is only valid with --check."
 fi
+
+if [[ "${CHECK_ONLY}" == "1" ]]; then
+    [[ -z "${mode_flag}" ]] || { usage >&2; exit 2; }
+    [[ ${#positional[@]} -eq 0 ]] || { usage >&2; exit 2; }
+    preflight_check "${CHECK_HOST}"
+    exit $?
+fi
+
+case "${mode_flag}" in
+    --rollback)
+        MODE="rollback"
+        [[ ${#positional[@]} -eq 0 ]] || { usage >&2; exit 2; }
+        ;;
+    --db-upgrade)
+        MODE="db-upgrade"
+        [[ ${#positional[@]} -le 1 ]] || { usage >&2; exit 2; }
+        DB_TARGET_VERSION="${positional[0]:-}"
+        if [[ -n "${DB_TARGET_VERSION}" ]]; then
+            [[ "${DB_TARGET_VERSION}" =~ ^[0-9]+\.[0-9]+$ ]] \
+                || die "Invalid PostgreSQL version: ${DB_TARGET_VERSION}. Expected X.Y (for example 18.7)."
+        fi
+        ;;
+    --traefik)
+        MODE="traefik"
+        [[ ${#positional[@]} -le 1 ]] || { usage >&2; exit 2; }
+        TRAEFIK_TARGET_VERSION="${positional[0]:-}"
+        if [[ -n "${TRAEFIK_TARGET_VERSION}" ]]; then
+            [[ "${TRAEFIK_TARGET_VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+                || die "Invalid Traefik version: ${TRAEFIK_TARGET_VERSION}. Expected vMAJOR.MINOR.PATCH (for example v3.8.0)."
+        fi
+        ;;
+    --smoke)
+        MODE="smoke"
+        [[ ${#positional[@]} -eq 1 ]] || { usage >&2; exit 2; }
+        RELEASE_TAG="${positional[0]}"
+        require_release_tag "${RELEASE_TAG}"
+        ;;
+    "")
+        [[ ${#positional[@]} -eq 1 ]] || { usage >&2; exit 2; }
+        RELEASE_TAG="${positional[0]}"
+        require_release_tag "${RELEASE_TAG}"
+        ;;
+esac
 
 for command in docker curl flock seq grep mktemp python3 awk find sort; do
     command -v "${command}" >/dev/null 2>&1 || die "Required command not found: ${command}"
@@ -268,7 +438,6 @@ docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is required."
 if [[ "${MODE}" == "rollback" ]]; then
     ROLLBACK_SOURCE_TAG="$(read_state_value CURRENT_TAG || true)"
     [[ -n "${ROLLBACK_SOURCE_TAG}" ]] || die "No CURRENT_TAG found in ${STATE_FILE}; cannot roll back."
-    ROLLBACK_SOURCE_DIGEST="$(read_state_value CURRENT_DIGEST || true)"
 
     ROLLBACK_TARGET_TAG="$(read_state_value ROLLBACK_TAG || true)"
     if [[ -z "${ROLLBACK_TARGET_TAG}" ]]; then
@@ -355,6 +524,37 @@ print_web_logs() {
 read_env_value() {
     local file="$1" key="$2"
     grep -E "^${key}=" "${file}" 2>/dev/null | tail -n 1 | cut -d= -f2- || true
+}
+
+set_env_value() {
+    local file="$1" key="$2" value="$3" temp
+
+    [[ -f "${file}" ]] || die "Environment file not found: ${file}"
+
+    temp="$(mktemp "${file}.XXXXXX")" \
+        || die "Could not create a temporary environment file for ${file}."
+    chmod 600 "${temp}"
+
+    if ! awk -v key="${key}" -v value="${value}" '
+        BEGIN { updated = 0 }
+        index($0, key "=") == 1 {
+            if (!updated) print key "=" value
+            updated = 1
+            next
+        }
+        { print }
+        END {
+            if (!updated) print key "=" value
+        }
+    ' "${file}" > "${temp}"; then
+        rm -f -- "${temp}"
+        die "Could not prepare the updated environment file: ${file}"
+    fi
+
+    if ! mv -f -- "${temp}" "${file}"; then
+        rm -f -- "${temp}"
+        die "Could not install the updated environment file: ${file}"
+    fi
 }
 
 smoke_teardown() {
@@ -473,6 +673,26 @@ EOF
     log "URL:     ${host_base} (environment has been torn down)"
 }
 
+restore_db_pin() {
+    [[ "${DB_PIN_APPLIED}" == "1" && -n "${DB_PREVIOUS_PIN}" ]] || return 0
+
+    set_env_value "${ENV_FILE}" POSTGRES_VERSION "${DB_PREVIOUS_PIN}"
+    DB_PIN_APPLIED=0
+    log "Restored POSTGRES_VERSION=${DB_PREVIOUS_PIN} in ${ENV_FILE}"
+}
+
+rollback_db() {
+    local version="$1"
+
+    [[ -n "${version}" ]] || return 1
+
+    set_env_value "${ENV_FILE}" POSTGRES_VERSION "${version}"
+    DB_PIN_APPLIED=0
+    log "Rolling PostgreSQL back to ${version}."
+
+    "${COMPOSE[@]}" up -d --wait --no-deps db
+}
+
 run_db_upgrade() {
     local target_image target_version current_version target_major current_major
     local db_id new_db_id new_version
@@ -483,46 +703,80 @@ run_db_upgrade() {
     [[ -f "${ENV_FILE}" ]] \
         || die "Production environment file not found: ${ENV_FILE}"
 
-    "${COMPOSE[@]}" config --quiet \
-        || die "Docker Compose configuration validation failed."
+    DB_PREVIOUS_PIN="$(read_env_value "${ENV_FILE}" POSTGRES_VERSION)"
+    [[ -n "${DB_PREVIOUS_PIN}" ]] \
+        || die "POSTGRES_VERSION is not set in ${ENV_FILE}."
 
-    target_image="$("${COMPOSE[@]}" config --images | grep -m1 -E '(^|/)postgres:' || true)"
-    [[ -n "${target_image}" ]] \
-        || die "Could not determine the target PostgreSQL image from Compose."
+    if [[ -n "${DB_TARGET_VERSION}" ]]; then
+        set_env_value "${ENV_FILE}" POSTGRES_VERSION "${DB_TARGET_VERSION}"
+        DB_PIN_APPLIED=1
+        log "Updated POSTGRES_VERSION in ${ENV_FILE}: ${DB_PREVIOUS_PIN} -> ${DB_TARGET_VERSION}"
+    fi
+
+    "${COMPOSE[@]}" config --quiet || {
+        restore_db_pin
+        die "Docker Compose configuration validation failed."
+    }
+
+    target_image="$(grep -m1 -E '(^|/)postgres:' < <("${COMPOSE[@]}" config --images) || true)"
+    [[ -n "${target_image}" ]] || {
+        restore_db_pin
+        die "Could not determine the target PostgreSQL image from Compose."
+    }
     target_version="${target_image##*postgres:}"
     target_version="${target_version%%@*}"
-    [[ "${target_version}" =~ ^[0-9]+\.[0-9]+$ ]] \
-        || die "PostgreSQL must use an explicit X.Y image tag, got: ${target_image}"
+    [[ "${target_version}" =~ ^[0-9]+\.[0-9]+$ ]] || {
+        restore_db_pin
+        die "PostgreSQL must use an explicit X.Y image tag, got: ${target_image}"
+    }
+    if [[ -n "${DB_TARGET_VERSION}" && "${target_version}" != "${DB_TARGET_VERSION}" ]]; then
+        restore_db_pin
+        die "Compose resolved PostgreSQL ${target_version}, expected ${DB_TARGET_VERSION}."
+    fi
 
     db_id="$("${COMPOSE[@]}" ps --status running -q db)"
-    [[ -n "${db_id}" ]] \
-        || die "PostgreSQL service (db) is not running; refusing an unattended database upgrade."
+    [[ -n "${db_id}" ]] || {
+        restore_db_pin
+        die "PostgreSQL service (db) is not running; refusing an unattended database upgrade."
+    }
 
     current_version="$(docker exec "${db_id}" sh -ec \
         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "show server_version;"' \
         2>/dev/null | tr -d '[:space:]' || true)"
     # Debian-packaged builds report "18.7 (Debian 18.7-1.pgdg13+5)".
     current_version="${current_version%%(*}"
-    [[ "${current_version}" =~ ^[0-9]+\.[0-9]+ ]] \
-        || die "Could not determine the running PostgreSQL version."
+    [[ "${current_version}" =~ ^[0-9]+\.[0-9]+ ]] || {
+        restore_db_pin
+        die "Could not determine the running PostgreSQL version."
+    }
 
     target_major="${target_version%%.*}"
     current_major="${current_version%%.*}"
     if [[ "${current_major}" != "${target_major}" ]]; then
+        restore_db_pin
         die "Running PostgreSQL ${current_version} but Compose targets ${target_version}. Major upgrades require pg_upgrade and are not automated; change the image only within major ${current_major}."
     fi
 
     if [[ "${current_version}" == "${target_version}" ]]; then
         log "PostgreSQL is already running ${current_version}; nothing to do."
+        DB_PIN_APPLIED=0
         return 0
     fi
 
     log "Preparing PostgreSQL minor upgrade: ${current_version} -> ${target_version}"
     log "Project directory: ${PROJECT_DIR}"
 
+    if ! confirm "Upgrade PostgreSQL ${current_version} -> ${target_version}?"; then
+        restore_db_pin
+        log "PostgreSQL upgrade cancelled."
+        return 0
+    fi
+
     log "Pulling ${target_image}"
-    "${COMPOSE[@]}" pull db \
-        || die "PostgreSQL image pull failed; no changes were made."
+    if ! "${COMPOSE[@]}" pull db; then
+        restore_db_pin
+        die "PostgreSQL image pull failed; the running database was not changed."
+    fi
 
     mkdir -p -- "${BACKUP_DIR}"
     chmod 700 "${BACKUP_DIR}"
@@ -534,12 +788,19 @@ run_db_upgrade() {
     "${COMPOSE[@]}" exec -T db sh -ec '
         pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null
         pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc
-    ' > "${TEMP_BACKUP}" || die "Database backup failed; upgrade stopped."
+    ' > "${TEMP_BACKUP}" || {
+        restore_db_pin
+        die "Database backup failed; upgrade stopped."
+    }
 
-    [[ -s "${TEMP_BACKUP}" ]] \
-        || die "Database backup is empty; upgrade stopped."
-    "${COMPOSE[@]}" exec -T db pg_restore --list < "${TEMP_BACKUP}" >/dev/null \
-        || die "Database backup validation failed; upgrade stopped."
+    [[ -s "${TEMP_BACKUP}" ]] || {
+        restore_db_pin
+        die "Database backup is empty; upgrade stopped."
+    }
+    "${COMPOSE[@]}" exec -T db pg_restore --list < "${TEMP_BACKUP}" >/dev/null || {
+        restore_db_pin
+        die "Database backup validation failed; upgrade stopped."
+    }
 
     mv -- "${TEMP_BACKUP}" "${BACKUP_FILE}"
     TEMP_BACKUP=""
@@ -548,21 +809,38 @@ run_db_upgrade() {
     log "Recreating PostgreSQL with ${target_image}"
     if ! "${COMPOSE[@]}" up -d --wait --no-deps db; then
         warn "PostgreSQL did not become healthy on ${target_version}."
-        warn "The data volume was not modified. To return to ${current_version}, set POSTGRES_VERSION=${current_version} in ${ENV_FILE} and recreate the db service."
-        die "PostgreSQL upgrade failed. Backup: ${BACKUP_FILE}"
+        warn "The data volume was not modified; attempting to restore ${current_version}."
+        if rollback_db "${current_version}"; then
+            die "PostgreSQL upgrade failed; previous version ${current_version} was restored. Backup: ${BACKUP_FILE}"
+        fi
+        die "PostgreSQL upgrade failed and automatic rollback could not be verified. Backup: ${BACKUP_FILE}. Manual recovery required."
     fi
 
+    # The database is healthy on the target image; the pin is now committed.
+    DB_PIN_APPLIED=0
+
     new_db_id="$("${COMPOSE[@]}" ps -q db)"
-    [[ -n "${new_db_id}" ]] \
-        || die "Could not find the recreated PostgreSQL container. Backup: ${BACKUP_FILE}"
+    [[ -n "${new_db_id}" ]] || {
+        warn "Could not find the recreated PostgreSQL container."
+        if rollback_db "${current_version}"; then
+            die "PostgreSQL upgrade could not be verified; previous version ${current_version} was restored. Backup: ${BACKUP_FILE}"
+        fi
+        die "PostgreSQL upgrade could not be verified and automatic rollback failed. Backup: ${BACKUP_FILE}. Manual recovery required."
+    }
 
     new_version="$(docker exec "${new_db_id}" sh -ec \
         'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "show server_version;"' \
         2>/dev/null | tr -d '[:space:]' || true)"
     new_version="${new_version%%(*}"
-    [[ "${new_version}" == "${target_version}" ]] \
-        || die "PostgreSQL reports ${new_version:-unknown} after the upgrade, expected ${target_version}. Backup: ${BACKUP_FILE}"
+    if [[ "${new_version}" != "${target_version}" ]]; then
+        warn "PostgreSQL reports ${new_version:-unknown} after the upgrade, expected ${target_version}."
+        if rollback_db "${current_version}"; then
+            die "PostgreSQL upgrade verification failed; previous version ${current_version} was restored. Backup: ${BACKUP_FILE}"
+        fi
+        die "PostgreSQL upgrade verification and automatic rollback both failed. Backup: ${BACKUP_FILE}. Manual recovery required."
+    fi
 
+    DB_PIN_APPLIED=0
     log "PostgreSQL upgraded: ${current_version} -> ${new_version}"
     log "Backup: ${BACKUP_FILE}"
     log "The web service was left running; Django will reconnect on the next request."
@@ -597,35 +875,12 @@ running_traefik_version() {
 }
 
 set_traefik_env_version() {
-    local version="$1" temp_env
+    local version="$1"
 
     [[ "${version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
         || die "Invalid Traefik version: ${version}."
 
-    temp_env="$(mktemp "${TRAEFIK_DIR}/.env.XXXXXX")" \
-        || die "Could not create a temporary Traefik environment file."
-    chmod 600 "${temp_env}"
-
-    if ! awk -v version="${version}" '
-        BEGIN { updated = 0 }
-        /^TRAEFIK_VERSION=/ {
-            if (!updated) print "TRAEFIK_VERSION=" version
-            updated = 1
-            next
-        }
-        { print }
-        END {
-            if (!updated) print "TRAEFIK_VERSION=" version
-        }
-    ' "${TRAEFIK_ENV_FILE}" > "${temp_env}"; then
-        rm -f -- "${temp_env}"
-        die "Could not prepare the updated Traefik environment file."
-    fi
-
-    if ! mv -f -- "${temp_env}" "${TRAEFIK_ENV_FILE}"; then
-        rm -f -- "${temp_env}"
-        die "Could not install the updated Traefik environment file."
-    fi
+    set_env_value "${TRAEFIK_ENV_FILE}" TRAEFIK_VERSION "${version}"
 }
 
 prune_traefik_backups() {
@@ -656,7 +911,7 @@ prune_traefik_backups() {
     to_remove=("${dirs[@]:0:total-retain}")
     for name in "${to_remove[@]}"; do
         log "Pruning old Traefik backup: ${name}"
-        rm -rf -- "${TRAEFIK_BACKUP_DIR}/${name}"
+        rm -rf -- "${TRAEFIK_BACKUP_DIR:?}/${name}"
     done
 }
 
@@ -773,7 +1028,7 @@ check_traefik_routes() {
 }
 
 run_traefik() {
-    local target previous backup_dir host_arch image_platform
+    local target previous previous_pin backup_dir host_arch image_platform source
 
     [[ -f "${TRAEFIK_ENV_FILE}" ]] \
         || die "Traefik environment file not found: ${TRAEFIK_ENV_FILE}. Create it from ${TRAEFIK_DIR}/.env.example."
@@ -786,9 +1041,19 @@ run_traefik() {
     [[ -f "${TRAEFIK_DIR}/data/acme.json" ]] \
         || die "Traefik certificate storage not found: ${TRAEFIK_DIR}/data/acme.json."
 
-    target="$(read_env_value "${TRAEFIK_ENV_FILE}" TRAEFIK_VERSION)"
-    [[ "${target}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    previous_pin="$(read_env_value "${TRAEFIK_ENV_FILE}" TRAEFIK_VERSION)"
+    [[ "${previous_pin}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
         || die "TRAEFIK_VERSION is missing or invalid in ${TRAEFIK_ENV_FILE}. Expected vMAJOR.MINOR.PATCH."
+
+    if [[ -n "${TRAEFIK_TARGET_VERSION}" ]]; then
+        target="${TRAEFIK_TARGET_VERSION}"
+        source="command line"
+    else
+        target="${previous_pin}"
+        source="${TRAEFIK_ENV_FILE}"
+    fi
+    [[ "${target}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || die "Invalid Traefik target version: ${target}. Expected vMAJOR.MINOR.PATCH."
 
     if [[ -z "$(read_env_value "${TRAEFIK_ENV_FILE}" TRAEFIK_CF_API_TOKEN)" ]]; then
         warn "TRAEFIK_CF_API_TOKEN is not set in ${TRAEFIK_ENV_FILE}."
@@ -807,11 +1072,21 @@ run_traefik() {
         || die "Could not determine the running Traefik version from the container image."
 
     if [[ "${previous}" == "${target}" ]]; then
+        # Keep the pin in sync even when no image change is needed.
+        if [[ "${target}" != "${previous_pin}" ]]; then
+            set_traefik_env_version "${target}"
+            log "Updated TRAEFIK_VERSION in ${TRAEFIK_ENV_FILE}: ${previous_pin} -> ${target}"
+        fi
         log "Traefik is already running ${target}; nothing to do."
         return 0
     fi
 
-    log "Traefik upgrade: ${previous} -> ${target} (target from ${TRAEFIK_ENV_FILE})"
+    log "Traefik upgrade: ${previous} -> ${target} (target from ${source})"
+
+    if ! confirm "Upgrade Traefik ${previous} -> ${target}?"; then
+        log "Traefik upgrade cancelled."
+        return 0
+    fi
 
     traefik_compose config --quiet \
         || die "Traefik Compose configuration validation failed."
@@ -825,17 +1100,26 @@ run_traefik() {
         || die "Traefik configuration backup failed; no changes were made."
     log "Traefik configuration backed up: ${backup_dir}"
 
+    if [[ "${target}" != "${previous_pin}" ]]; then
+        set_traefik_env_version "${target}"
+        log "Updated TRAEFIK_VERSION in ${TRAEFIK_ENV_FILE}: ${previous_pin} -> ${target}"
+    fi
+
     # Ensure the running image is available locally so rollback does not depend
     # on network access.
     if ! docker image inspect "traefik:${previous}" >/dev/null 2>&1; then
         log "Pulling previous Traefik image for rollback: traefik:${previous}"
-        docker pull "traefik:${previous}" \
-            || die "Could not retrieve the previous Traefik image; no changes were made."
+        if ! docker pull "traefik:${previous}"; then
+            set_traefik_env_version "${previous_pin}"
+            die "Could not retrieve the previous Traefik image; no changes were made."
+        fi
     fi
 
     log "Pulling traefik:${target}"
-    traefik_compose pull traefik \
-        || die "Traefik image pull failed; the running proxy was not changed."
+    if ! traefik_compose pull traefik; then
+        set_traefik_env_version "${previous_pin}"
+        die "Traefik image pull failed; the running proxy was not changed."
+    fi
 
     case "$(uname -m)" in
         aarch64|arm64) host_arch="arm64" ;;
@@ -843,8 +1127,10 @@ run_traefik() {
         *)             host_arch="$(uname -m)" ;;
     esac
     image_platform="$(docker image inspect "traefik:${target}" --format '{{.Os}}/{{.Architecture}}' 2>/dev/null || true)"
-    [[ "${image_platform}" == "linux/${host_arch}" ]] \
-        || die "Pulled Traefik image platform ${image_platform:-unknown} does not match host linux/${host_arch}; the running proxy was not changed."
+    if [[ "${image_platform}" != "linux/${host_arch}" ]]; then
+        set_traefik_env_version "${previous_pin}"
+        die "Pulled Traefik image platform ${image_platform:-unknown} does not match host linux/${host_arch}; the running proxy was not changed."
+    fi
 
     log "Recreating the Traefik container"
     if ! traefik_compose up -d --no-deps --force-recreate traefik; then
@@ -902,8 +1188,17 @@ cleanup() {
     fi
 }
 
+ON_EXIT_RESTORING=0
+
 on_exit() {
     local code=$?
+
+    # Best-effort pin restore for unexpected exits only. Explicit failure paths
+    # in run_db_upgrade already restore the pin with a clear message.
+    if [[ "${ON_EXIT_RESTORING}" == "0" && "${DB_PIN_APPLIED}" == "1" ]]; then
+        ON_EXIT_RESTORING=1
+        restore_db_pin || true
+    fi
 
     if [[ "${SMOKE_ACTIVE}" == "1" ]]; then
         smoke_teardown 1
@@ -947,7 +1242,7 @@ log "Project directory: ${PROJECT_DIR}"
 
 EXPECTED_IMAGE="${IMAGE_REPOSITORY}:${RELEASE_TAG}"
 RESOLVED_IMAGES="$("${COMPOSE[@]}" config --images)"
-printf '%s\n' "${RESOLVED_IMAGES}" | grep -Fxq "${EXPECTED_IMAGE}" \
+grep -Fxq "${EXPECTED_IMAGE}" <<< "${RESOLVED_IMAGES}" \
     || die "Compose does not resolve an image to ${EXPECTED_IMAGE}. Check the web image declaration and its variable names."
 
 # Traefik is a separately managed stack. Verify its shared network only;
@@ -1000,6 +1295,19 @@ else
     fi
 fi
 
+# Confirm before writing state or changing anything.
+if [[ "${MODE}" == "rollback" ]]; then
+    if ! confirm "Roll back Meal_Project to ${RELEASE_TAG}?"; then
+        log "Rollback cancelled."
+        exit 0
+    fi
+else
+    if ! confirm "Deploy Meal_Project ${RELEASE_TAG}?"; then
+        log "Deployment cancelled."
+        exit 0
+    fi
+fi
+
 PRE_DEPLOY_BACKUP="$(read_state_value BACKUP_FILE || true)"
 BACKUP_FILE="${PRE_DEPLOY_BACKUP}"
 write_state \
@@ -1019,6 +1327,7 @@ else
 fi
 
 log "Pre-deployment checks passed."
+
 log "Pulling ${EXPECTED_IMAGE}"
 "${COMPOSE[@]}" pull web || die "Image pull failed; the running deployment was not changed."
 

@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 #
 # Create a weekly PostgreSQL backup of Meal_Project.

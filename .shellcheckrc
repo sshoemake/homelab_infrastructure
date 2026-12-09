@@ -1,0 +1,2 @@
+# SC2155 is stylistic: `readonly NAME="$(command)"` is idiomatic in this repo.
+disable=SC2155

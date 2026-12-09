@@ -7,6 +7,8 @@
 #
 # Usage:
 #   ./homeassistant/deploy.sh {status|backup|preflight|pull-test|upgrade|recover}
+#   ./homeassistant/deploy.sh --check [--host]
+#   ./homeassistant/deploy.sh --help
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -40,7 +42,6 @@ PREVIOUS_IMAGE_ID=""
 PREVIOUS_VERSION=""
 TRANSACTION_STATE=""
 UPGRADE_EXIT_HANDLER_ACTIVE=0
-UPGRADE_RECOVERY_FAILED=0
 
 log() {
     printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
@@ -49,6 +50,86 @@ log() {
 die() {
     log "ERROR: $*"
     exit 1
+}
+
+usage() {
+    cat <<'USAGE'
+Usage:
+  ./homeassistant/deploy.sh {status|backup|preflight|pull-test|upgrade|recover}
+  ./homeassistant/deploy.sh --check [--host]
+  ./homeassistant/deploy.sh --help
+
+Operations:
+  status      Show container state and the upstream update check
+  backup      Create a verified Home Assistant configuration backup
+  preflight   Check upgrade prerequisites without changing anything
+  pull-test   Pull and validate the target image without installing it
+  upgrade     Pull and install the latest stable image (non-interactive)
+  recover     Resume or roll back an interrupted upgrade transaction
+  --check     Validate repository paths and required files, then exit
+  --help      Show this help
+
+Flags:
+  --host      With --check, also require the host-only compose/.env file.
+
+The upgrade target version is read from the upstream image label, so no
+version argument is required. The upgrade operation does not prompt.
+USAGE
+}
+
+CHECK_FAILURES=0
+
+check_ok()   { printf '  ok   %s\n' "$*"; }
+check_skip() { printf '  skip %s\n' "$*"; }
+check_fail() {
+    printf '  FAIL %s\n' "$*" >&2
+    CHECK_FAILURES=$((CHECK_FAILURES + 1))
+}
+
+check_repo_file() {
+    local label="$1" path="$2"
+
+    case "${path}" in
+        "${PROJECT_DIR}"/*) ;;
+        *) check_fail "${label} is outside the repository: ${path}"; return 0 ;;
+    esac
+
+    if [[ -f "${path}" ]]; then
+        check_ok "${label}: ${path}"
+    else
+        check_fail "${label} not found: ${path}"
+    fi
+}
+
+# Validate repository assets without Docker, a TTY, or host-only files.
+# --host additionally requires the local .env that only exists on the M2.
+preflight_check() {
+    local host_mode="${1:-0}"
+
+    CHECK_FAILURES=0
+    log "Home Assistant preflight check"
+    log "Repository: ${PROJECT_DIR}"
+
+    check_repo_file "Compose file" "${COMPOSE_FILE}"
+    check_repo_file "Environment example" "${COMPOSE_DIR}/.env.example"
+    check_repo_file "Backup sync script" "${PROJECT_DIR}/homeassistant/backup/sync.sh"
+    check_repo_file "Update checker" "${PROJECT_DIR}/updates/update_check.sh"
+
+    if [[ "${host_mode}" == "1" ]]; then
+        check_repo_file "Environment file" "${ENV_FILE}"
+    elif [[ -f "${ENV_FILE}" ]]; then
+        check_ok "Environment file: ${ENV_FILE}"
+    else
+        check_skip "Environment file is host-only: ${ENV_FILE}"
+    fi
+
+    if [[ "${CHECK_FAILURES}" -gt 0 ]]; then
+        printf 'Preflight failed: %s problem(s).\n' "${CHECK_FAILURES}" >&2
+        return 1
+    fi
+
+    log "Preflight OK."
+    return 0
 }
 
 compose() {
@@ -227,7 +308,7 @@ verify_homeassistant_runtime() {
 
     local version_ready=0
 
-    for attempt in {1..60}; do
+    for _ in {1..60}; do
         http_ready=0
         version_ready=0
 
@@ -853,7 +934,7 @@ backup() {
 
     log "Checking Home Assistant container and HTTP readiness."
 
-    for attempt in {1..30}; do
+    for _ in {1..30}; do
         if [[ "$(docker inspect homeassistant --format '{{.State.Running}}' 2>/dev/null || true)" == "true" ]]; then
             break
         fi
@@ -864,7 +945,7 @@ backup() {
         || die "Home Assistant did not restart."
 
     local http_ready=0
-    for attempt in {1..60}; do
+    for _ in {1..60}; do
         if curl --fail --silent --output /dev/null \
 	    --proto-default http --max-time 5 localhost:8123/; then
             http_ready=1
@@ -972,6 +1053,7 @@ preflight() {
     local previous_image_id
     local backup_version
     local archive
+    local archive_listing
 
     log "Checking Home Assistant upgrade prerequisites."
 
@@ -1105,7 +1187,9 @@ print("\t".join(fields))
         sha256sum --check --status "${checksum_name}"
     ) || die "Latest backup checksum verification failed."
 
-    tar -tzf "${archive}" | grep -Fxq 'config/.HA_VERSION' \
+    archive_listing="$(tar -tzf "${archive}")" \
+        || die "Could not read backup archive: ${archive}"
+    grep -Fxq 'config/.HA_VERSION' <<< "${archive_listing}" \
         || die "Backup archive does not contain the Home Assistant version file."
 
     log "Latest backup: ${backup_name}"
@@ -1274,8 +1358,29 @@ upgrade() {
 
 main() {
     local command="${1:-}"
+    local host_mode=0
 
-    [[ "$#" -eq 1 ]] || die "Usage: $0 {status|backup|preflight|pull-test|upgrade|recover}"
+    case "${command}" in
+        --help|-h)
+            usage
+            return 0
+            ;;
+        --check)
+            shift
+            if [[ "${1:-}" == "--host" ]]; then
+                host_mode=1
+                shift
+            fi
+            if [[ "$#" -ne 0 ]]; then
+                usage >&2
+                exit 2
+            fi
+            preflight_check "${host_mode}"
+            return $?
+            ;;
+    esac
+
+    [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }
 
     command -v docker >/dev/null 2>&1 || die "Docker is unavailable."
 
@@ -1376,7 +1481,8 @@ main() {
             backup
             ;;
         *)
-            die "Supported operations: status, backup, preflight, pull-test, upgrade, recover"
+            usage >&2
+            exit 2
             ;;
     esac
 }
@@ -1413,7 +1519,6 @@ handle_upgrade_exit() {
                     exit_code=1
                 fi
             else
-                UPGRADE_RECOVERY_FAILED=1
                 log "ERROR: Automatic rollback failed."
                 log "Transaction requires manual recovery."
                 exit_code=1

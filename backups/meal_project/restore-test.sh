@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 #
 # Restore-test a Meal_Project PostgreSQL backup.
