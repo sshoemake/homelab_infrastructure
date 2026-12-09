@@ -4,10 +4,12 @@
 #
 # Usage:
 #   ./portainer/deploy.sh
-#   ./portainer/deploy.sh upgrade
+#   ./portainer/deploy.sh upgrade [--yes]
 #   ./portainer/deploy.sh status
 #   ./portainer/deploy.sh versions
-#   ./portainer/deploy.sh 2.46.0
+#   ./portainer/deploy.sh 2.46.0 [--yes]
+#   ./portainer/deploy.sh --check [--host]
+#   ./portainer/deploy.sh --help
 #
 # The live version is stored in portainer/compose/.env.
 # The external portainer_data volume is never removed.
@@ -16,6 +18,7 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 readonly COMPOSE_DIR="${SCRIPT_DIR}/compose"
 readonly COMPOSE_FILE="${COMPOSE_DIR}/docker-compose.yml"
 readonly ENV_FILE="${COMPOSE_DIR}/.env"
@@ -23,25 +26,102 @@ readonly IMAGE_REPOSITORY="portainer/portainer-ce"
 readonly IMAGE_TAGS_URL="https://hub.docker.com/v2/repositories/portainer/portainer-ce/tags?page_size=100&ordering=last_updated"
 readonly LOCK_DIR="${PORTAINER_LOCK_DIR:-${HOME}/backups/portainer}"
 
+ASSUME_YES=0
+
 log()  { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 die()  { log "ERROR: $*"; exit 1; }
 warn() { log "WARNING: $*"; }
+
+confirm() {
+    local prompt="$1" answer
+
+    # Non-interactive runs (cron, pipelines) and --yes always proceed.
+    [[ "${ASSUME_YES}" == "1" ]] && return 0
+    [[ -t 0 ]] || return 0
+
+    read -r -p "${prompt} [y/N] " answer
+    [[ "${answer}" =~ ^[Yy]([Ee][Ss])?$ ]]
+}
+
+CHECK_FAILURES=0
+
+check_ok()   { printf '  ok   %s\n' "$*"; }
+check_skip() { printf '  skip %s\n' "$*"; }
+check_fail() {
+    printf '  FAIL %s\n' "$*" >&2
+    CHECK_FAILURES=$((CHECK_FAILURES + 1))
+}
+
+check_repo_file() {
+    local label="$1" path="$2"
+
+    case "${path}" in
+        "${REPO_ROOT}"/*) ;;
+        *) check_fail "${label} is outside the repository: ${path}"; return 0 ;;
+    esac
+
+    if [[ -f "${path}" ]]; then
+        check_ok "${label}: ${path}"
+    else
+        check_fail "${label} not found: ${path}"
+    fi
+}
+
+# Validate repository assets without Docker, a TTY, or host-only files.
+# --host additionally requires the local .env that only exists on the M2.
+preflight_check() {
+    local host_mode="${1:-0}"
+
+    CHECK_FAILURES=0
+    log "Portainer preflight check"
+    log "Repository: ${REPO_ROOT}"
+
+    check_repo_file "Compose file" "${COMPOSE_FILE}"
+    check_repo_file "Environment example" "${COMPOSE_DIR}/.env.example"
+
+    if [[ "${host_mode}" == "1" ]]; then
+        check_repo_file "Environment file" "${ENV_FILE}"
+    elif [[ -f "${ENV_FILE}" ]]; then
+        check_ok "Environment file: ${ENV_FILE}"
+    else
+        check_skip "Environment file is host-only: ${ENV_FILE}"
+    fi
+
+    if [[ "${CHECK_FAILURES}" -gt 0 ]]; then
+        printf 'Preflight failed: %s problem(s).\n' "${CHECK_FAILURES}" >&2
+        return 1
+    fi
+
+    log "Preflight OK."
+    return 0
+}
 
 usage() {
     cat <<'USAGE'
 Usage:
 
-  ./portainer/deploy.sh upgrade     Check latest stable release and prompt
-  ./portainer/deploy.sh             Interactive version selection
-  ./portainer/deploy.sh status      Show configured and running versions
-  ./portainer/deploy.sh versions    Show available stable versions
-  ./portainer/deploy.sh <version>   Deploy a specific version
-  ./portainer/deploy.sh --help      Show this help
+  ./portainer/deploy.sh upgrade [--yes]     Check latest stable and deploy
+  ./portainer/deploy.sh                     Interactive version selection
+  ./portainer/deploy.sh status              Show configured and running versions
+  ./portainer/deploy.sh versions            Show available stable versions
+  ./portainer/deploy.sh <version> [--yes]   Deploy a specific version
+  ./portainer/deploy.sh --check [--host]    Validate paths and local files only
+  ./portainer/deploy.sh --help              Show this help
+
+Flags:
+
+  --yes    Skip the confirmation prompt (for scripts and cron). Without a TTY,
+           confirmation is also skipped automatically.
+  --check  Validate repository paths and required files, then exit. It does not
+           need Docker, flock, or a TTY.
+  --host   With --check, also require the host-only compose/.env file.
 
 Examples:
 
   ./portainer/deploy.sh upgrade
+  ./portainer/deploy.sh upgrade --yes
   ./portainer/deploy.sh 2.46.0
+  ./portainer/deploy.sh 2.46.0 --yes
 
 Only stable X.Y.Z release tags are offered.
 A failed deployment automatically attempts to restore the previous version.
@@ -141,7 +221,7 @@ show_versions() {
     echo "Latest stable versions (up to 15):"
     printf '%s\n' "${versions[@]}" | tail -n 15 | tac
 
-    if ! printf '%s\n' "${versions[@]}" | grep -Fxq "${configured}"; then
+    if ! grep -Fxq "${configured}" < <(printf '%s\n' "${versions[@]}"); then
         printf '\nConfigured version %s is not in the returned tag list.\n' "${configured}"
     fi
 }
@@ -151,9 +231,8 @@ wait_for_version() {
     local container_id=""
     local actual_image=""
     local api_version=""
-    local attempt
 
-    for attempt in $(seq 1 30); do
+    for _ in $(seq 1 30); do
         container_id="$(compose ps -q portainer 2>/dev/null || true)"
         if [[ -n "${container_id}" ]] \
             && [[ "$(docker inspect --format '{{.State.Running}}' "${container_id}" 2>/dev/null || true)" == "true" ]]; then
@@ -256,12 +335,11 @@ deploy_version() {
     printf 'Currently configured and running: %s\n' "${old_version}"
     printf 'Selected version:                  %s\n' "${selected_version}"
     echo
-    read -r -p "Deploy Portainer ${selected_version}? [y/N] " answer
 
-    [[ "${answer}" =~ ^[Yy]([Ee][Ss])?$ ]] || {
+    if ! confirm "Deploy Portainer ${selected_version}?"; then
         log "Deployment cancelled."
-        return
-    }
+        return 0
+    fi
 
     log "Validating Compose configuration."
     compose config --quiet || die "Compose configuration validation failed."
@@ -400,13 +478,56 @@ interactive_deploy() {
     (( selection >= 1 && selection <= ${#versions[@]} )) \
         || die "Selection is outside the displayed list."
 
+    # Choosing from the list is the confirmation for the interactive flow.
+    ASSUME_YES=1
     deploy_version "${versions[$((selection - 1))]}"
 }
 
 main() {
-    if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-        usage
-        return 0
+    local -a positional=()
+    local arg
+    local check_only=0
+    local check_host=0
+
+    for arg in "$@"; do
+        case "${arg}" in
+            --help|-h)
+                usage
+                return 0
+                ;;
+            --yes)
+                ASSUME_YES=1
+                ;;
+            --check)
+                check_only=1
+                ;;
+            --host)
+                check_host=1
+                ;;
+            --*)
+                die "Unknown option: ${arg}. Run --help for usage."
+                ;;
+            *)
+                positional+=("${arg}")
+                ;;
+        esac
+    done
+
+    if [[ "${check_host}" == "1" && "${check_only}" != "1" ]]; then
+        usage >&2
+        exit 2
+    fi
+
+    if [[ "${check_only}" == "1" ]]; then
+        [[ ${#positional[@]} -eq 0 ]] || { usage >&2; exit 2; }
+        preflight_check "${check_host}"
+        return $?
+    fi
+
+    if [[ ${#positional[@]} -gt 0 ]]; then
+        set -- "${positional[@]}"
+    else
+        set --
     fi
 
     require_commands
@@ -415,9 +536,6 @@ main() {
     [[ -f "${ENV_FILE}" ]] || die "Environment file not found: ${ENV_FILE}"
 
     case "${1:-}" in
-        --help|-h)
-            usage
-            ;;
         upgrade)
             [[ $# -eq 1 ]] || { usage; exit 2; }
             upgrade_latest

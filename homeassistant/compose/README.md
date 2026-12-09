@@ -110,6 +110,34 @@ curl -I http://192.168.0.112:8123
 
 Do not perform an image update simply by pulling `stable`. Update the pinned image digest deliberately and follow a backup and rollback plan.
 
+## Update with the deploy helper
+
+`../deploy.sh` performs a guarded update of the pinned image digest:
+
+```bash
+./homeassistant/deploy.sh preflight
+./homeassistant/deploy.sh backup
+./homeassistant/deploy.sh upgrade
+```
+
+| Command | Purpose |
+|---|---|
+| `status` | Show container state and the upstream update check |
+| `backup` | Create a verified Home Assistant configuration backup |
+| `preflight` | Check upgrade prerequisites without changing anything |
+| `pull-test` | Pull and validate the target image without installing it |
+| `upgrade` | Pull and install the latest stable image |
+| `recover` | Resume or roll back an interrupted upgrade transaction |
+
+The upgrade target comes from the upstream image label, so no version argument is
+required. `upgrade` is non-interactive and safe to run from cron. Run
+`./homeassistant/deploy.sh --help` for the full command list.
+
+To validate repository paths and required files without Docker or a TTY, run
+`./homeassistant/deploy.sh --check`. Add `--host` on the M2 to also require the
+local `compose/.env`. The repository-wide `./scripts/check.sh` runs this along
+with syntax, ShellCheck, and Python checks.
+
 ## Backup and recovery
 
 Home Assistant's native backup archives are stored under the persistent configuration directory.

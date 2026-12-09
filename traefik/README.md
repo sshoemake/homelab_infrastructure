@@ -57,7 +57,8 @@ traefik/
 - [Deployment Guide](DEPLOYMENT.md) — Initial setup, configuration,
   deployment, validation, upgrade, and recovery procedures.
 - Upgrade with the Meal Project deployment helper:
-  `./meal_project/compose/deploy.sh --traefik` (reads `TRAEFIK_VERSION` from
-  `traefik/.env` and rolls back automatically on failure).
+  `./meal_project/compose/deploy.sh --traefik vX.Y.Z` (updates `TRAEFIK_VERSION`
+  in `traefik/.env` and rolls back automatically on failure). Omit the version
+  to use the version already pinned in `.env`.
 - Manual upgrade steps remain documented under
   [Upgrading Traefik](DEPLOYMENT.md#upgrading-traefik-manual-pinned-image).

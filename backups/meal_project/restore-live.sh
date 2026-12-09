@@ -502,7 +502,7 @@ log "Checking web container health."
 
 NEW_WEB_ID=""
 
-for attempt in $(seq 1 30); do
+for _ in $(seq 1 30); do
     NEW_WEB_ID="$(docker_compose ps -q web)"
 
     if [[ -n "${NEW_WEB_ID}" ]] &&

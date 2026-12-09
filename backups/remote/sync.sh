@@ -32,6 +32,7 @@ die() {
 [[ -f "${ENV_FILE}" ]] || die "Configuration file not found: ${ENV_FILE}"
 
 # .env is a trusted, locally maintained shell configuration file.
+# shellcheck source=/dev/null
 source "${ENV_FILE}"
 
 # Validate required configuration.

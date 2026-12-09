@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#
+# Validate staged changes before committing.
+#
+# Enable once per clone:
+#   git config core.hooksPath .githooks
+#
+# ShellCheck is optional locally; scripts/check.sh warns when it is missing.
+
+set -Eeuo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+exec "${repo_root}/scripts/check.sh" --staged

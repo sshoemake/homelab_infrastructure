@@ -64,6 +64,7 @@ log "Starting Home Assistant backup synchronization."
 [[ -d "${HA_BACKUP_DIR}" ]] || die "Home Assistant backup directory not found: ${HA_BACKUP_DIR}"
 
 # This is a trusted, locally maintained configuration file.
+# shellcheck source=/dev/null
 source "${ENV_FILE}"
 
 : "${REMOTE_HOST:?REMOTE_HOST is required}"
