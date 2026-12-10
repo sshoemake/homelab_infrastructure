@@ -16,6 +16,10 @@ The monitoring system is designed to:
 Monitoring scripts do not deploy updates, restart containers, or modify application
 configuration.
 
+Automatic updates are handled by a separate, policy-bounded orchestrator in
+[`../auto-update/`](../auto-update/README.md). It reads this directory's update
+results but is not part of the read-only monitoring path.
+
 ## Components
 
 | Component | File | Purpose |
@@ -25,6 +29,9 @@ configuration.
 | Consolidated monitoring | `monitor.sh` / `monitor.py` | Combine discovery and health results into one report |
 | Update monitoring | `update_check.sh` / `update_check.py` | Compare running versions against upstream releases |
 | Notifications | `notifications/notify.sh` | Deliver consolidated reports and alerts |
+
+The daily cron job runs [`daily_cycle.sh`](daily_cycle.sh), which first runs the
+reporting pipeline above and then the separate auto-update orchestrator.
 
 ## Discovery
 
@@ -229,9 +236,23 @@ The report contains top-level `summary`, `services`, `containers`, and `errors`
 sections, along with host, timestamp, status, component results, and the
 `read_only` indicator.
 
+## Automatic updates
+
+`daily_cycle.sh` runs the daily report and then `../auto-update/auto-update.sh`.
+The updater selects only updates within each service's configured level
+(`Traefik_level`, `Portainer_level`), health gates each service, applies
+Portainer first and Traefik second, and stops at the first failure. It sends its
+own short email only when it acted or failed. See
+[Automatic Updates](../auto-update/README.md).
+
+Update check results include `change_level` (`patch`, `minor`, or `major`) and
+`auto_update` (boolean), so the daily email can mark each available update as
+automatic or requiring manual review.
+
 ## Design Principles
 
-- **Read-only:** Monitoring does not change infrastructure.
+- **Read-only monitoring:** Monitoring does not change infrastructure. Automatic
+  updates are a separate orchestrator with their own policy and health gates.
 - **Discovery first:** Current versions and container details are obtained from
   the running system rather than manually maintained version fields.
 - **Application-aware:** Container status alone is insufficient to establish
@@ -248,5 +269,9 @@ Planned improvements:
 
 1. Add lightweight recurring health checks with outage and recovery notifications.
 2. Consider independent monitoring from the Odroid C5.
+3. Widen the automatic-update policy only after the current patch/minor levels
+   have proven stable.
 
-Updates will remain informational. Deployment decisions will remain manual.
+Eligible Traefik and Portainer updates are applied automatically within their
+configured levels. All other updates remain informational and are reviewed
+manually.

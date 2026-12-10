@@ -242,4 +242,10 @@ Losing Portainer's data volume does not, by itself, delete the other Docker cont
 6. Verify the version, container state, volume, and web interface.
 7. If anything fails, inspect the container and logs before taking further action.
 
+Portainer minor and patch updates within the running major are applied
+automatically by the daily cycle when the container is healthy. The automatic
+level is configurable in
+[`auto-update.conf`](../auto-update/auto-update.conf); major version changes stay
+manual. See [Automatic Updates](../auto-update/README.md).
+
 Keep the live `.env` file private and do not commit it. Commit changes to the Compose definition, deployment script, `.env.example`, or this README through the normal repository workflow.

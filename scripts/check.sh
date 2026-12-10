@@ -67,6 +67,7 @@ Checks:
   - executable bit on tracked shell scripts
   - no tracked secrets, and expected host .env paths are ignored
   - each deploy script's --check mode (repo paths; --host adds local .env)
+  - the auto-update orchestrator's --check mode
 
 ShellCheck is optional locally. Install it with `brew install shellcheck` or
 `apt install shellcheck`; use --strict to make a missing tool or any warning
@@ -331,6 +332,33 @@ check_preflight() {
     fi
 }
 
+check_auto_update_preflight() {
+    local out
+
+    section "Auto-update preflight"
+    if [[ "${RUN_PREFLIGHT}" == "0" ]]; then
+        skip "disabled by --no-preflight"
+        return 0
+    fi
+
+    if [[ ! -f auto-update/auto-update.sh ]]; then
+        fail "missing auto-update/auto-update.sh"
+        return 0
+    fi
+
+    if out="$(bash auto-update/auto-update.sh --check 2>&1)"; then
+        if [[ "${VERBOSE}" == "1" ]]; then
+            ok "auto-update/auto-update.sh"
+            printf '%s\n' "${out}"
+        else
+            ok "auto-update configuration"
+        fi
+    else
+        fail "auto-update/auto-update.sh --check"
+        printf '%s\n' "${out}" >&2
+    fi
+}
+
 check_bash_syntax
 check_shellcheck
 check_python_syntax
@@ -338,6 +366,7 @@ check_whitespace
 check_exec_bits
 check_env_hygiene
 check_preflight
+check_auto_update_preflight
 
 printf '\n'
 if [[ "${FAILURES}" -eq 0 && "${STRICT}" == "1" && "${WARNINGS}" -gt 0 ]]; then

@@ -12,6 +12,12 @@ cron/odroidm2.crontab
 |---|---|---|
 | Cloudflare Dynamic DNS | Every 5 minutes | `cloudflare/run_ddns.sh` |
 | Weekly infrastructure backup | Sunday 11:00 PM Arizona time (Monday 06:00 UTC) | `backups/run_weekly_backup.sh` |
+| Daily monitoring and automatic updates | 8:00 AM Arizona time (15:00 UTC) | `updates/daily_cycle.sh` |
+
+The daily cycle first sends the read-only monitoring email, then applies eligible
+Traefik and Portainer updates within their configured levels. Everything outside
+that policy stays in the report for manual review. See
+[Automatic Updates](../auto-update/README.md).
 
 The weekly backup wrapper runs the Meal_Project PostgreSQL backup, remote synchronization, Home Assistant archive synchronization, and consolidated email notification.
 
@@ -59,6 +65,15 @@ Email notification log:
 
 ```text
 ~/.local/state/homelab/notifications.log
+```
+
+Daily monitoring and auto-update logs:
+
+```text
+~/.local/state/homelab/daily_report.log
+~/.local/state/homelab/daily_cycle.log
+~/.local/state/homelab/daily_cycle_cron.log
+~/.local/state/homelab/auto_update.log
 ```
 
 See [Infrastructure Backup Overview](../backups/README.md) for backup stages, destinations, and verification.
