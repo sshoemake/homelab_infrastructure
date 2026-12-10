@@ -345,6 +345,12 @@ updates `TRAEFIK_VERSION` in `traefik/.env` as part of the upgrade:
 Omit the version to use the value already pinned in `traefik/.env`. Add `--yes`
 to skip the confirmation prompt for unattended use.
 
+Traefik patch releases within the running minor (for example `v3.8.1` to
+`v3.8.5`) are applied automatically by the daily cycle when the service is
+healthy. The automatic level is configurable in
+[`auto-update.conf`](../auto-update/auto-update.conf); minor and major releases
+stay manual by default. See [Automatic Updates](../auto-update/README.md).
+
 The helper writes a timestamped local backup under `~/backups/traefik/`
 (Compose/static/dynamic configuration, `.env`, and `data/acme.json`), retains
 the five most recent backups, pre-pulls the running and target images, recreates

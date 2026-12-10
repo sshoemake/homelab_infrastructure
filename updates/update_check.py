@@ -19,6 +19,8 @@ import sys
 import urllib.parse
 import urllib.request
 
+from update_policy import auto_update_decision, change_level
+
 
 VERSION_LABEL = "org.opencontainers.image.version"
 
@@ -397,6 +399,14 @@ def check_service(service, containers):
         # Versioned release tags are the deployment source of truth.
         latest_version = tag
 
+    status = compare_versions(current_version, latest_version)
+    eligible, reason = auto_update_decision(
+        service["service"],
+        current_version,
+        str(latest_version),
+        status,
+    )
+
     return {
         "service": service["service"],
         "container": container["name"],
@@ -405,7 +415,10 @@ def check_service(service, containers):
         "platform": platform,
         "current_version": current_version,
         "latest_version": str(latest_version),
-        "status": compare_versions(current_version, latest_version),
+        "status": status,
+        "change_level": change_level(current_version, latest_version),
+        "auto_update": eligible,
+        "auto_update_reason": reason,
         "registry": registry,
         "tag": tag,
         "manifest_digest": upstream["manifest_digest"],
@@ -418,6 +431,9 @@ def unknown_result(service, container=None, error="Unknown error"):
     result = {
         "service": service["service"],
         "status": "UNKNOWN",
+        "change_level": "unknown",
+        "auto_update": False,
+        "auto_update_reason": "update status is unknown",
         "error": str(error),
     }
 
@@ -536,6 +552,12 @@ def main():
             print(f"Platform:        {item['platform']}")
             print(f"Current version: {item['current_version']}")
             print(f"Latest version:  {item['latest_version']}")
+            print(f"Change level:    {item.get('change_level', 'unknown')}")
+            print(
+                "Auto-update:     "
+                + ("eligible" if item.get("auto_update") else "manual")
+                + f" ({item.get('auto_update_reason', 'no reason')})"
+            )
             print(f"Registry:        {item['registry']}")
             print(f"Image tag:       {item['tag']}")
 

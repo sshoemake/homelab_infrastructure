@@ -100,17 +100,33 @@ def render(report):
         name = item.get("service", "Unknown")
         current = item.get("current_version", "?")
         latest = item.get("latest_version", "?")
+        level = str(item.get("change_level", "unknown")).capitalize()
+        is_auto = item.get("auto_update") is True
+        if is_auto:
+            badge_label = "AUTO"
+            badge_style = "background:#e8f5ec;color:#16803c;"
+        else:
+            badge_label = "MANUAL"
+            badge_style = "background:#eef0f3;color:#475467;"
         update_rows.append(
             '<tr><td style="padding:9px 0;border-bottom:1px solid #f4e6c5;">'
             f'<strong style="color:#694b00;">{esc(name)}</strong><br>'
             f'<span style="font-size:13px;color:#667085;">'
-            f'{esc(current)} &rarr; {esc(latest)}</span></td>'
+            f'{esc(current)} &rarr; {esc(latest)}</span><br>'
+            f'<span style="font-size:11px;color:#8a6d1f;">'
+            f'{esc(level)} &middot; '
+            f'{"automatic" if is_auto else "review required"}</span></td>'
             '<td align="right" valign="middle" style="white-space:nowrap;">'
-            '<span style="background:#fff1cc;color:#805b00;padding:4px 8px;'
-            'border-radius:12px;font-size:11px;font-weight:700;">UPDATE</span>'
+            f'<span style="{badge_style}padding:4px 8px;'
+            'border-radius:12px;font-size:11px;font-weight:700;">'
+            f'{badge_label}</span>'
             '</td></tr>'
         )
-        text_updates.append(f"{name}: {current} -> {latest}")
+        text_updates.append(
+            f"{name}: {current} -> {latest} "
+            f"({level.lower()}, "
+            f"{'automatic' if is_auto else 'review required'})"
+        )
 
     if available:
         updates_html = (
