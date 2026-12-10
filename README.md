@@ -46,7 +46,7 @@ The existing Home Assistant configuration remains outside the repository. Remote
 - `meal_project/compose/` — Meal Project Compose configurations and deployment helpers
 - `notifications/` — Backup notification script and mail configuration example
 - `portainer/` — Portainer CE Compose configuration and deployment helper
-- `scripts/` — Local validation helper and pre-commit workflow
+- `scripts/` — Local validation helpers (`check.sh`, `sanity-check.sh`) and pre-commit workflow
 - `traefik/` — Reverse proxy Compose configuration, static and dynamic settings, and deployment documentation
 
 ## Local validation
@@ -78,6 +78,26 @@ Enable the tracked pre-commit hook once per clone:
 ```bash
 git config core.hooksPath .githooks
 ```
+
+### Full host sanity check
+
+On the Docker host, run the wrapper to validate the checkout, host prerequisites, and every Compose stack:
+
+```bash
+./scripts/sanity-check.sh --host
+```
+
+It runs `scripts/check.sh --host --strict`, checks the required host commands, and runs `docker compose config --quiet` for Portainer, Meal Project production and smoke, Traefik, and Home Assistant. Add `--runtime` to also verify running containers and the local Portainer and Home Assistant endpoints.
+
+On a fresh checkout without the host `.env` files:
+
+```bash
+./scripts/sanity-check.sh --repo
+```
+
+The default mode auto-detects host `.env` files and validates only the stacks that are present.
+
+Pull requests run the same host-mode wrapper in GitHub Actions (`.github/workflows/ci.yml`), using copies of the tracked `.env.example` files.
 
 ShellCheck is optional locally; install it with `brew install shellcheck` or `apt install shellcheck`. Use `--strict` to make a missing tool or any warning fatal.
 
