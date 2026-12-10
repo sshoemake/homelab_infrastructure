@@ -65,6 +65,7 @@ Checks:
   - Python syntax via ast.parse (no __pycache__ written)
   - git whitespace/conflict-marker check
   - executable bit on tracked shell scripts
+  - no tracked secrets, and expected host .env paths are ignored
   - each deploy script's --check mode (repo paths; --host adds local .env)
 
 ShellCheck is optional locally. Install it with `brew install shellcheck` or
@@ -260,6 +261,32 @@ check_exec_bits() {
     fi
 }
 
+check_env_hygiene() {
+    local bad="" path
+
+    section "Environment files"
+    bad="$(git ls-files | grep -E '(^|/)\.env($|\.)|\.env$' | grep -vE '\.env\.example$' || true)"
+    if [[ -z "${bad}" ]]; then
+        ok "no environment files are tracked"
+    else
+        fail "tracked environment files must not be committed"
+        printf '%s\n' "${bad}" >&2
+    fi
+
+    for path in \
+        portainer/compose/.env \
+        meal_project/compose/.env.prod \
+        traefik/.env \
+        homeassistant/compose/.env
+    do
+        if git check-ignore --no-index -q -- "${path}"; then
+            ok "${path} is ignored"
+        else
+            fail "${path} is not ignored by Git"
+        fi
+    done
+}
+
 check_preflight() {
     local script out count=0 failed=0
     local -a args=()
@@ -309,6 +336,7 @@ check_shellcheck
 check_python_syntax
 check_whitespace
 check_exec_bits
+check_env_hygiene
 check_preflight
 
 printf '\n'

@@ -1,6 +1,6 @@
 services:
   web:
-    image: ${MEAL_PROJECT_IMAGE}:${MEAL_PROJECT_VERSION}
+    image: ${MEAL_PROJECT_IMAGE:?Set MEAL_PROJECT_IMAGE}:${MEAL_PROJECT_VERSION:?Set MEAL_PROJECT_VERSION}
     restart: always
     env_file: ./compose/.env.prod
     depends_on:

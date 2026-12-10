@@ -28,6 +28,10 @@ the next deploy; only `.env.example` is tracked in Git. Compose fails closed if
 `POSTGRES_VERSION` is missing, so a deploy cannot silently fall back to a
 floating tag.
 
+The deploy helper also exports `MEAL_PROJECT_IMAGE` and `MEAL_PROJECT_VERSION`
+for the production overlay. Both are required; running Compose manually without
+them fails closed instead of resolving to an empty image reference.
+
 ## Validate paths before deploying
 
 ```bash
@@ -39,6 +43,10 @@ environment templates without Docker, `flock`, or a TTY. This catches broken
 path constants before touching production. Add `--host` on the M2 to also
 require `.env.prod` and `traefik/.env`. The repository-wide
 `./scripts/check.sh` runs this along with syntax, ShellCheck, and Python checks.
+
+For the full host validation, including Compose interpolation for both the
+production and smoke stacks, run `./scripts/sanity-check.sh --host` from the
+repository root.
 
 ## Deploy a release
 
