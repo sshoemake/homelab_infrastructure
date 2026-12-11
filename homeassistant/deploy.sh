@@ -37,6 +37,15 @@ TARGET_IMAGE=""
 TARGET_VERSION=""
 TARGET_IMAGE_ID=""
 
+PINNED_TARGET_VERSION=""
+PINNED_TARGET_DIGEST=""
+
+RESOLVED_TARGET_VERSION=""
+RESOLVED_TARGET_PLATFORM=""
+RESOLVED_TARGET_DIGEST=""
+RESOLVED_TARGET_REPOSITORY=""
+RESOLVED_TARGET_IMAGE=""
+
 PREVIOUS_IMAGE=""
 PREVIOUS_IMAGE_ID=""
 PREVIOUS_VERSION=""
@@ -64,17 +73,59 @@ Operations:
   backup      Create a verified Home Assistant configuration backup
   preflight   Check upgrade prerequisites without changing anything
   pull-test   Pull and validate the target image without installing it
-  upgrade     Pull and install the latest stable image (non-interactive)
+  upgrade     Pull and install a target image (non-interactive)
   recover     Resume or roll back an interrupted upgrade transaction
   --check     Validate repository paths and required files, then exit
   --help      Show this help
 
 Flags:
   --host      With --check, also require the host-only compose/.env file.
+  --target-version VERSION
+              Pin the Home Assistant version to install (YYYY.M.P).
+              Requires --target-digest. Valid with preflight, pull-test,
+              and upgrade.
+  --target-digest DIGEST
+              Pin the exact image digest (sha256:...). Requires
+              --target-version. Valid with preflight, pull-test, and upgrade.
 
-The upgrade target version is read from the upstream image label, so no
-version argument is required. The upgrade operation does not prompt.
+Without --target-version/--target-digest, the upgrade target version is read
+from the upstream stable image label. The upgrade operation does not prompt.
 USAGE
+}
+
+validate_pinned_target() {
+    local version="$1"
+    local digest="$2"
+
+    [[ "${version}" =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}$ ]] \
+        || die "Invalid pinned Home Assistant version: ${version}"
+
+    [[ "${digest}" =~ ^sha256:[a-f0-9]{64}$ ]] \
+        || die "Invalid pinned Home Assistant digest: ${digest}"
+}
+
+version_is_newer() {
+    local current="$1"
+    local candidate="$2"
+
+    python3 - "${current}" "${candidate}" <<'PYTHON'
+import re
+import sys
+
+pattern = re.compile(r"([0-9]{4})\.([0-9]{1,2})\.([0-9]{1,2})")
+
+
+def parts(version):
+    match = pattern.fullmatch(version)
+    if not match:
+        raise SystemExit(2)
+    return tuple(int(value) for value in match.groups())
+
+
+current = parts(sys.argv[1])
+candidate = parts(sys.argv[2])
+raise SystemExit(0 if candidate > current else 1)
+PYTHON
 }
 
 CHECK_FAILURES=0
@@ -1031,11 +1082,8 @@ status() {
 }
 
 
-preflight() {
-    local configured_image
-    local current_image
-    local current_image_id
-    local current_version
+resolve_target() {
+    local current_version="$1"
     local update_json
     local target_fields
     local latest_version
@@ -1043,41 +1091,20 @@ preflight() {
     local update_status
     local platform_digest
     local repository
-    local target_image
-    local backup_name
-    local backup_dir
-    local metadata
-    local archive_name
-    local checksum_name
-    local previous_image
-    local previous_image_id
-    local backup_version
-    local archive
-    local archive_listing
 
-    log "Checking Home Assistant upgrade prerequisites."
+    if [[ -n "${PINNED_TARGET_DIGEST}" ]]; then
+        version_is_newer "${current_version}" "${PINNED_TARGET_VERSION}" \
+            || die "Pinned target version ${PINNED_TARGET_VERSION} is not newer than installed version ${current_version}."
 
-    [[ "$(uname -m)" == "aarch64" ]] \
-        || die "This upgrade procedure requires an ARM64 host."
+        RESOLVED_TARGET_VERSION="${PINNED_TARGET_VERSION}"
+        RESOLVED_TARGET_PLATFORM="linux/arm64"
+        RESOLVED_TARGET_DIGEST="${PINNED_TARGET_DIGEST}"
+        RESOLVED_TARGET_REPOSITORY="home-assistant/home-assistant"
+        RESOLVED_TARGET_IMAGE="ghcr.io/${RESOLVED_TARGET_REPOSITORY}@${RESOLVED_TARGET_DIGEST}"
 
-    [[ -f "${ENV_FILE}" ]] || die "Home Assistant .env file not found."
-    [[ -f "${COMPOSE_FILE}" ]] || die "Home Assistant Compose file not found."
-    [[ -d "${HA_CONFIG_DIR}" ]] || die "Home Assistant configuration directory not found."
-
-    docker inspect homeassistant >/dev/null 2>&1 \
-        || die "Home Assistant container does not exist."
-
-    [[ "$(docker inspect homeassistant --format '{{.State.Running}}')" == "true" ]] \
-        || die "Home Assistant is not running."
-
-    configured_image="$(grep '^HA_IMAGE=' "${ENV_FILE}" | cut -d= -f2-)"
-    current_image="$(docker inspect homeassistant --format '{{.Config.Image}}')"
-    current_image_id="$(docker inspect homeassistant --format '{{.Image}}')"
-    current_version="$(cat "${HA_CONFIG_DIR}/.HA_VERSION" 2>/dev/null || echo unknown)"
-
-    [[ -n "${configured_image}" ]] || die "HA_IMAGE is missing from .env."
-    [[ "${configured_image}" == "${current_image}" ]] \
-        || die "Configured image and running image do not match."
+        log "Using pinned Home Assistant target."
+        return 0
+    fi
 
     log "Running update checker."
     update_json="$(bash "${PROJECT_DIR}/updates/update_check.sh" --json)" \
@@ -1085,7 +1112,6 @@ preflight() {
 
     target_fields="$(python3 -c '
 import json
-import re
 import sys
 
 data = json.load(sys.stdin)
@@ -1127,14 +1153,65 @@ print("\t".join(fields))
     [[ "${update_status}" == "UPDATE_AVAILABLE" ]] \
         || die "Home Assistant update status is ${update_status}, not UPDATE_AVAILABLE."
 
-    target_image="ghcr.io/${repository}@${platform_digest}"
+    RESOLVED_TARGET_VERSION="${latest_version}"
+    RESOLVED_TARGET_PLATFORM="${platform}"
+    RESOLVED_TARGET_DIGEST="${platform_digest}"
+    RESOLVED_TARGET_REPOSITORY="${repository}"
+    RESOLVED_TARGET_IMAGE="ghcr.io/${repository}@${platform_digest}"
+}
+
+
+preflight() {
+    local configured_image
+    local current_image
+    local current_image_id
+    local current_version
+    local target_image
+    local backup_name
+    local backup_dir
+    local metadata
+    local archive_name
+    local checksum_name
+    local previous_image
+    local previous_image_id
+    local backup_version
+    local archive
+    local archive_listing
+
+    log "Checking Home Assistant upgrade prerequisites."
+
+    [[ "$(uname -m)" == "aarch64" ]] \
+        || die "This upgrade procedure requires an ARM64 host."
+
+    [[ -f "${ENV_FILE}" ]] || die "Home Assistant .env file not found."
+    [[ -f "${COMPOSE_FILE}" ]] || die "Home Assistant Compose file not found."
+    [[ -d "${HA_CONFIG_DIR}" ]] || die "Home Assistant configuration directory not found."
+
+    docker inspect homeassistant >/dev/null 2>&1 \
+        || die "Home Assistant container does not exist."
+
+    [[ "$(docker inspect homeassistant --format '{{.State.Running}}')" == "true" ]] \
+        || die "Home Assistant is not running."
+
+    configured_image="$(grep '^HA_IMAGE=' "${ENV_FILE}" | cut -d= -f2-)"
+    current_image="$(docker inspect homeassistant --format '{{.Config.Image}}')"
+    current_image_id="$(docker inspect homeassistant --format '{{.Image}}')"
+    current_version="$(cat "${HA_CONFIG_DIR}/.HA_VERSION" 2>/dev/null || echo unknown)"
+
+    [[ -n "${configured_image}" ]] || die "HA_IMAGE is missing from .env."
+    [[ "${configured_image}" == "${current_image}" ]] \
+        || die "Configured image and running image do not match."
+
+    resolve_target "${current_version}"
+
+    target_image="${RESOLVED_TARGET_IMAGE}"
 
     [[ "${target_image}" != "${current_image}" ]] \
         || die "Target image is already configured."
 
     log "Current version: ${current_version}"
-    log "Target version: ${latest_version}"
-    log "Target platform: ${platform}"
+    log "Target version: ${RESOLVED_TARGET_VERSION}"
+    log "Target platform: ${RESOLVED_TARGET_PLATFORM}"
     log "Target image: ${target_image}"
 
     [[ -d "${BACKUP_ROOT}" ]] || die "Upgrade backup directory not found."
@@ -1200,13 +1277,8 @@ print("\t".join(fields))
 
 
 pull_test() {
-    local update_json
-    local target_fields
     local latest_version
     local platform
-    local update_status
-    local platform_digest
-    local repository
     local target_image
     local image_version
     local image_arch
@@ -1217,55 +1289,9 @@ pull_test() {
 
     preflight
 
-    log "Retrieving target image information."
-    update_json="$(bash "${PROJECT_DIR}/updates/update_check.sh" --json)" \
-        || die "Update checker failed."
-
-    target_fields="$(python3 -c '
-import json
-import re
-import sys
-
-data = json.load(sys.stdin)
-items = [
-    item for item in data.get("updates", [])
-    if item.get("service") == "Home Assistant"
-]
-
-if len(items) != 1:
-    raise SystemExit("Expected exactly one Home Assistant update result")
-
-item = items[0]
-fields = (
-    item.get("latest_version", ""),
-    item.get("platform", ""),
-    item.get("status", ""),
-    item.get("platform_digest", ""),
-    item.get("repository", ""),
-)
-
-if not all(fields):
-    raise SystemExit("Update checker returned incomplete Home Assistant data")
-
-print("\t".join(fields))
-' <<< "${update_json}")" || die "Could not parse Home Assistant update data."
-
-    IFS=$'\t' read -r latest_version platform update_status platform_digest repository \
-        <<< "${target_fields}"
-
-    [[ "${repository}" == "home-assistant/home-assistant" ]] \
-        || die "Unexpected Home Assistant image repository."
-
-    [[ "${platform}" == "linux/arm64" ]] \
-        || die "Unexpected target platform: ${platform}"
-
-    [[ "${platform_digest}" =~ ^sha256:[a-f0-9]{64}$ ]] \
-        || die "Invalid ARM64 image digest."
-
-    [[ "${update_status}" == "UPDATE_AVAILABLE" ]] \
-        || die "Home Assistant update status is ${update_status}, not UPDATE_AVAILABLE."
-
-    target_image="ghcr.io/${repository}@${platform_digest}"
+    latest_version="${RESOLVED_TARGET_VERSION}"
+    platform="${RESOLVED_TARGET_PLATFORM}"
+    target_image="${RESOLVED_TARGET_IMAGE}"
 
     log "Target version: ${latest_version}"
     log "Target platform: ${platform}"
@@ -1359,6 +1385,8 @@ upgrade() {
 main() {
     local command="${1:-}"
     local host_mode=0
+    local target_version=""
+    local target_digest=""
 
     case "${command}" in
         --help|-h)
@@ -1378,9 +1406,52 @@ main() {
             preflight_check "${host_mode}"
             return $?
             ;;
+        "")
+            usage >&2
+            exit 2
+            ;;
     esac
 
-    [[ "$#" -eq 1 ]] || { usage >&2; exit 2; }
+    shift
+
+    while [[ "$#" -gt 0 ]]; do
+        case "${1}" in
+            --target-version)
+                [[ "$#" -ge 2 && -n "${2:-}" ]] \
+                    || { usage >&2; exit 2; }
+                target_version="$2"
+                shift 2
+                ;;
+            --target-digest)
+                [[ "$#" -ge 2 && -n "${2:-}" ]] \
+                    || { usage >&2; exit 2; }
+                target_digest="$2"
+                shift 2
+                ;;
+            *)
+                usage >&2
+                exit 2
+                ;;
+        esac
+    done
+
+    if [[ -n "${target_version}" || -n "${target_digest}" ]]; then
+        case "${command}" in
+            preflight|pull-test|upgrade)
+                ;;
+            *)
+                usage >&2
+                exit 2
+                ;;
+        esac
+
+        [[ -n "${target_version}" && -n "${target_digest}" ]] \
+            || die "--target-version and --target-digest must be used together."
+
+        validate_pinned_target "${target_version}" "${target_digest}"
+        PINNED_TARGET_VERSION="${target_version}"
+        PINNED_TARGET_DIGEST="${target_digest}"
+    fi
 
     command -v docker >/dev/null 2>&1 || die "Docker is unavailable."
 

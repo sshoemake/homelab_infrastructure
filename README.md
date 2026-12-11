@@ -21,7 +21,7 @@ Configuration, deployment helpers, and operational automation for the home lab.
 | Meal Project | Docker Compose application deployment and PostgreSQL backup/restore tools | [Compose files and scripts](meal_project/compose/), [backup guide](backups/meal_project/README.md) |
 | Backups | Weekly PostgreSQL backup, encrypted infrastructure configuration archive, and Home Assistant backup synchronization to the C5 | [Backup overview](backups/README.md), [remote backup guide](backups/remote/README.md) |
 | Notifications | Email notifications for scheduled backup results | [Notifications README](notifications/README.md) |
-| Auto-updates | Applies eligible Traefik and Portainer updates within configurable levels after the daily check; everything else stays manual | [Auto-update README](auto-update/README.md) |
+| Auto-updates | Applies eligible Traefik, Portainer, and Home Assistant updates within configurable levels after the daily check; everything else stays manual | [Auto-update README](auto-update/README.md) |
 | Cron | M2 schedules for DDNS, the weekly backup cycle, and the daily monitoring/update cycle | [Cron README](cron/README.md) |
 
 ## Home Assistant
