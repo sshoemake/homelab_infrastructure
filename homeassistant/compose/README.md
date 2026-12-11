@@ -126,12 +126,31 @@ Do not perform an image update simply by pulling `stable`. Update the pinned ima
 | `backup` | Create a verified Home Assistant configuration backup |
 | `preflight` | Check upgrade prerequisites without changing anything |
 | `pull-test` | Pull and validate the target image without installing it |
-| `upgrade` | Pull and install the latest stable image |
+| `upgrade` | Pull and install the target image |
 | `recover` | Resume or roll back an interrupted upgrade transaction |
 
-The upgrade target comes from the upstream image label, so no version argument is
-required. `upgrade` is non-interactive and safe to run from cron. Run
+Without additional flags, the upgrade target comes from the upstream stable
+image label. To install an exact version, pass the version and ARM64 digest
+reported by the updater:
+
+```bash
+./homeassistant/deploy.sh pull-test \
+  --target-version 2026.12.3 \
+  --target-digest sha256:<64 hex characters>
+
+./homeassistant/deploy.sh upgrade \
+  --target-version 2026.12.3 \
+  --target-digest sha256:<64 hex characters>
+```
+
+The pinned flags are also accepted by `preflight`. `upgrade` remains
+non-interactive and safe to run from cron. Run
 `./homeassistant/deploy.sh --help` for the full command list.
+
+The backup and upgrade paths use `sudo` to preserve root-owned files, ACLs, and
+xattrs in the configuration archive. The automation user on the M2 must have
+passwordless sudo configured, or the daily automatic Home Assistant update will
+fail at the pre-upgrade backup.
 
 To validate repository paths and required files without Docker or a TTY, run
 `./homeassistant/deploy.sh --check`. Add `--host` on the M2 to also require the

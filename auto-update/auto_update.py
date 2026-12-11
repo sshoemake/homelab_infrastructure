@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply eligible Portainer and Traefik updates.
+"""Apply eligible Portainer, Traefik, and Home Assistant updates.
 
 This is the acting counterpart to the read-only update checker. It reads
 updates/update_check.py output, selects only the updates allowed by
@@ -8,6 +8,8 @@ updates/update_policy.py, and runs the existing guarded deploy paths.
 Default mode is a plan: it prints what would happen and changes nothing.
 --apply performs the updates, one service at a time, stopping on the first
 failure. Each deploy path already takes its own backup and rolls back on error.
+Home Assistant updates pass the checker's exact version and digest so the
+deploy path applies the version that was classified, not a later release.
 """
 
 import argparse
@@ -16,6 +18,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -28,6 +31,7 @@ sys.path.insert(0, str(UPDATES_DIR))
 from update_policy import (  # noqa: E402
     VALID_LEVELS,
     auto_update_decision,
+    canonical_service,
     change_level,
     load_config as policy_load_config,
     update_levels,
@@ -45,24 +49,37 @@ LOCK_FILE = STATE_DIR / "auto-update.lock"
 
 DEFAULT_CONFIG = {
     "enabled": "1",
-    "services": "Portainer Traefik",
+    "services": "Portainer Traefik HomeAssistant",
     "notify": "1",
-    "deploy_timeout_minutes": "30",
+    "deploy_timeout_minutes": "60",
 }
 
 DEPLOY_COMMANDS = {
-    "Portainer": lambda tag: [
+    "Portainer": lambda item: [
         str(REPO_ROOT / "portainer" / "deploy.sh"),
-        tag,
+        item["tag"],
         "--yes",
     ],
-    "Traefik": lambda tag: [
+    "Traefik": lambda item: [
         str(REPO_ROOT / "meal_project" / "compose" / "deploy.sh"),
         "--traefik",
-        tag,
+        item["tag"],
         "--yes",
     ],
+    "Home Assistant": lambda item: [
+        str(REPO_ROOT / "homeassistant" / "deploy.sh"),
+        "upgrade",
+        "--target-version",
+        str(item["latest_version"]),
+        "--target-digest",
+        str(item["platform_digest"]),
+    ],
 }
+
+APPLY_ORDER = ("Portainer", "Traefik", "Home Assistant")
+
+HA_VERSION_PATTERN = re.compile(r"^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}$")
+DIGEST_PATTERN = re.compile(r"^sha256:[a-f0-9]{64}$")
 
 
 def log(message):
@@ -90,14 +107,14 @@ def load_config(path):
 
 def configured_services(config):
     return {
-        service.strip()
+        canonical_service(service)
         for service in config.get("services", "").split()
         if service.strip()
     }
 
 
 def parse_timeout(config):
-    raw = str(config.get("deploy_timeout_minutes", "30")).strip()
+    raw = str(config.get("deploy_timeout_minutes", "60")).strip()
     minutes = int(raw)
     if minutes < 1:
         raise ValueError("deploy_timeout_minutes must be at least 1")
@@ -108,7 +125,7 @@ def deploy_timeout(config):
     try:
         return parse_timeout(config)
     except (TypeError, ValueError):
-        return 30 * 60
+        return 60 * 60
 
 
 def run_json(script, *args, timeout=180):
@@ -186,6 +203,16 @@ def valid_tag(tag):
     )
 
 
+def valid_ha_target(item):
+    """Require the pin fields needed to apply an exact HA version."""
+    return all((
+        item.get("repository") == "home-assistant/home-assistant",
+        item.get("platform") == "linux/arm64",
+        HA_VERSION_PATTERN.fullmatch(str(item.get("latest_version", ""))),
+        DIGEST_PATTERN.fullmatch(str(item.get("platform_digest", ""))),
+    ))
+
+
 def print_plan(updates, config):
     enabled = configured_services(config)
     applies = config.get("enabled") == "1"
@@ -226,8 +253,8 @@ def print_plan(updates, config):
         )
 
 
-def run_deploy(service, tag, timeout_seconds, capture):
-    command = DEPLOY_COMMANDS[service](tag)
+def run_deploy(service, item, timeout_seconds, capture):
+    command = DEPLOY_COMMANDS[service](item)
 
     kwargs = {}
     if capture:
@@ -258,7 +285,14 @@ def apply_updates(updates, config, capture):
     timeout_seconds = deploy_timeout(config)
     results = {"applied": [], "failed": [], "skipped": []}
 
-    for item in updates:
+    def order_key(item):
+        service = item.get("service", "")
+        try:
+            return APPLY_ORDER.index(service)
+        except ValueError:
+            return len(APPLY_ORDER)
+
+    for item in sorted(updates, key=order_key):
         service = item.get("service", "Unknown")
 
         if not item.get("auto_update"):
@@ -283,10 +317,17 @@ def apply_updates(updates, config, capture):
             continue
 
         tag = item.get("tag", "")
-        if not valid_tag(tag):
+        if service != "Home Assistant" and not valid_tag(tag):
             results["skipped"].append({
                 "service": service,
                 "reason": f"unsafe image tag: {tag!r}",
+            })
+            continue
+
+        if service == "Home Assistant" and not valid_ha_target(item):
+            results["skipped"].append({
+                "service": service,
+                "reason": "missing or invalid target version/digest",
             })
             continue
 
@@ -315,7 +356,7 @@ def apply_updates(updates, config, capture):
 
         returncode, output = run_deploy(
             service,
-            tag,
+            item,
             timeout_seconds,
             capture,
         )
@@ -424,6 +465,7 @@ def check_preflight(config):
         NOTIFY_SCRIPT,
         REPO_ROOT / "portainer" / "deploy.sh",
         REPO_ROOT / "meal_project" / "compose" / "deploy.sh",
+        REPO_ROOT / "homeassistant" / "deploy.sh",
         UPDATES_DIR / "update_policy.py",
     )
     for path in required:
@@ -441,6 +483,11 @@ def check_preflight(config):
         ok("meal_project deploy is executable")
     else:
         fail("meal_project deploy is not executable")
+
+    if os.access(REPO_ROOT / "homeassistant" / "deploy.sh", os.X_OK):
+        ok("homeassistant deploy is executable")
+    else:
+        fail("homeassistant deploy is not executable")
 
     if config.get("enabled") in ("0", "1"):
         ok("enabled is valid")
@@ -498,7 +545,9 @@ def check_preflight(config):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Apply eligible Portainer and Traefik updates."
+        description=(
+            "Apply eligible Portainer, Traefik, and Home Assistant updates."
+        )
     )
     parser.add_argument(
         "--apply",

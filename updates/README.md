@@ -240,10 +240,11 @@ sections, along with host, timestamp, status, component results, and the
 
 `daily_cycle.sh` runs the daily report and then `../auto-update/auto-update.sh`.
 The updater selects only updates within each service's configured level
-(`Traefik_level`, `Portainer_level`), health gates each service, applies
-Portainer first and Traefik second, and stops at the first failure. It sends its
-own short email only when it acted or failed. See
-[Automatic Updates](../auto-update/README.md).
+(`Traefik_level`, `Portainer_level`, `HomeAssistant_level`), health gates each
+service, applies Portainer first, Traefik second, and Home Assistant last, and
+stops at the first failure. Home Assistant is pinned to the exact version and
+digest reported by the checker. The updater sends its own short email only when
+it acted or failed. See [Automatic Updates](../auto-update/README.md).
 
 Update check results include `change_level` (`patch`, `minor`, or `major`) and
 `auto_update` (boolean), so the daily email can mark each available update as
@@ -272,6 +273,6 @@ Planned improvements:
 3. Widen the automatic-update policy only after the current patch/minor levels
    have proven stable.
 
-Eligible Traefik and Portainer updates are applied automatically within their
-configured levels. All other updates remain informational and are reviewed
-manually.
+Eligible Traefik, Portainer, and Home Assistant updates are applied
+automatically within their configured levels. All other updates remain
+informational and are reviewed manually.

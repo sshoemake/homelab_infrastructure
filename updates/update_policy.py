@@ -6,6 +6,10 @@ Per-service maximum levels are configured in
 
     Traefik_level=patch
     Portainer_level=minor
+    HomeAssistant_level=patch
+
+`HomeAssistant` is a configuration alias for the canonical `Home Assistant`
+service name used by the checker, health checks, and reports.
 
 Valid levels, from least to most permissive:
 
@@ -35,7 +39,18 @@ LEVEL_RANK = {
 DEFAULT_LEVELS = {
     "Traefik": "patch",
     "Portainer": "minor",
+    "Home Assistant": "patch",
 }
+
+SERVICE_ALIASES = {
+    "HomeAssistant": "Home Assistant",
+}
+
+
+def canonical_service(name):
+    """Map a configuration alias to the canonical service name."""
+    cleaned = str(name).strip()
+    return SERVICE_ALIASES.get(cleaned, cleaned)
 
 
 def load_config(path=None):
@@ -69,11 +84,14 @@ def update_levels(config=None):
     if config is None:
         config = load_config()
 
-    levels = dict(DEFAULT_LEVELS)
+    levels = {
+        canonical_service(service): level
+        for service, level in DEFAULT_LEVELS.items()
+    }
 
     for key, value in config.items():
         if key.endswith("_level"):
-            service = key[:-len("_level")]
+            service = canonical_service(key[:-len("_level")])
             levels[service] = str(value).strip().lower()
 
     return levels
