@@ -16,9 +16,12 @@ The monitoring system is designed to:
 Monitoring scripts do not deploy updates, restart containers, or modify application
 configuration.
 
-Automatic updates are handled by a separate, policy-bounded orchestrator in
-[`../auto-update/`](../auto-update/README.md). It reads this directory's update
-results but is not part of the read-only monitoring path.
+Automatic upstream image updates are handled by a separate, policy-bounded
+orchestrator in [`../auto-update/`](../auto-update/README.md). It reads this
+directory's update results but is not part of the read-only monitoring path.
+Meal_Project application releases are deployed separately by the release poller
+in [`../deploy/`](../deploy/README.md), which reacts to GitHub release tags
+within a minute rather than waiting for the daily cycle.
 
 ## Components
 

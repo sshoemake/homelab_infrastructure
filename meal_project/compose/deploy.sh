@@ -25,7 +25,8 @@
 # Show all options:
 #   ./meal_project/compose/deploy.sh --help
 #
-# Optional public HTTPS check base URL ("/health" and "/" are checked):
+# Optional public HTTPS check base URL ("/health", "/", and the version
+# endpoint are checked):
 #   MEAL_PROJECT_HEALTHCHECK_URL="https://sshoemake.com" \
 #     ./meal_project/compose/deploy.sh v2.4.0
 #
@@ -35,6 +36,9 @@
 #
 # Emergency-only digest verification bypass:
 #   MEAL_PROJECT_SKIP_DIGEST_VERIFY=1 ./meal_project/compose/deploy.sh v2.4.0
+#
+# Emergency-only public version assertion bypass:
+#   MEAL_PROJECT_SKIP_VERSION_CHECK=1 ./meal_project/compose/deploy.sh v2.4.0
 #
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -51,6 +55,7 @@ readonly BACKUP_DIR="${MEAL_PROJECT_BACKUP_DIR:-${HOME}/backups/meal_project}"
 readonly HEALTHCHECK_URL="${MEAL_PROJECT_HEALTHCHECK_URL:-https://sshoemake.com/}"
 readonly STATE_FILE="${BACKUP_DIR}/deploy.state"
 readonly SKIP_DIGEST_VERIFY="${MEAL_PROJECT_SKIP_DIGEST_VERIFY:-0}"
+readonly SKIP_VERSION_CHECK="${MEAL_PROJECT_SKIP_VERSION_CHECK:-0}"
 readonly SMOKE_COMPOSE_FILE="${PROJECT_DIR}/compose/docker-compose.smoke.yml"
 readonly SMOKE_PROJECT_NAME="meal-project-smoke"
 
@@ -202,6 +207,7 @@ Optional environment variables:
   MEAL_PROJECT_BACKUP_DIR        Backup/state directory (default: ~/backups/meal_project)
   MEAL_PROJECT_HEALTHCHECK_URL   Public HTTPS base URL to check after deployment
   MEAL_PROJECT_SKIP_DIGEST_VERIFY  Set to 1 to bypass image digest verification (emergency only)
+  MEAL_PROJECT_SKIP_VERSION_CHECK  Set to 1 to bypass the public version assertion (emergency only)
   MEAL_PROJECT_SMOKE_PORT        Loopback port for --smoke (default: 8001)
   TRAEFIK_BACKUP_DIR             Traefik upgrade backup location (default: ~/backups/traefik)
   TRAEFIK_BACKUP_KEEP            Number of Traefik upgrade backups to retain (default: 5)
@@ -275,6 +281,38 @@ check_public_https() {
         || die "HTTPS root check failed. Database backup: ${BACKUP_FILE}"
 
     log "Public HTTPS checks passed."
+}
+
+check_public_version() {
+    local base_url="$1"
+    local expected="$2"
+    local version_url response actual
+
+    [[ "${base_url}" == https://* ]] || die "MEAL_PROJECT_HEALTHCHECK_URL must use HTTPS."
+
+    version_url="${base_url%/}/api/v1/version/"
+
+    log "Checking public version endpoint: ${version_url}"
+    response="$(curl --fail --silent --show-error --location \
+        --retry 12 --retry-delay 5 --retry-connrefused \
+        --max-time 15 "${version_url}")" \
+        || die "HTTPS /api/v1/version/ check failed. Database backup: ${BACKUP_FILE}"
+
+    actual="$(python3 -c '
+import json
+import sys
+
+try:
+    print(json.load(sys.stdin).get("version", ""))
+except (ValueError, AttributeError):
+    sys.exit(1)
+' <<< "${response}")" \
+        || die "Could not parse the version response from ${version_url}."
+
+    [[ "${actual}" == "${expected}" ]] \
+        || die "Public version (${actual}) does not match deployed release (${expected}). Database backup: ${BACKUP_FILE}"
+
+    log "Public version confirmed: ${actual}"
 }
 
 expected_digest_for_release() {
@@ -1399,6 +1437,11 @@ fi
 
 if [[ -n "${HEALTHCHECK_URL}" ]]; then
     check_public_https "${HEALTHCHECK_URL}"
+    if [[ "${SKIP_VERSION_CHECK}" == "1" ]]; then
+        warn "MEAL_PROJECT_SKIP_VERSION_CHECK=1 set; public version verification was skipped."
+    else
+        check_public_version "${HEALTHCHECK_URL}" "${RELEASE_TAG}"
+    fi
 else
     warn "MEAL_PROJECT_HEALTHCHECK_URL is not set; public HTTPS verification was skipped."
 fi

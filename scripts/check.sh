@@ -68,6 +68,7 @@ Checks:
   - no tracked secrets, and expected host .env paths are ignored
   - each deploy script's --check mode (repo paths; --host adds local .env)
   - the auto-update orchestrator's --check mode
+  - the release deploy poller's --check mode
 
 ShellCheck is optional locally. Install it with `brew install shellcheck` or
 `apt install shellcheck`; use --strict to make a missing tool or any warning
@@ -359,6 +360,33 @@ check_auto_update_preflight() {
     fi
 }
 
+check_deploy_preflight() {
+    local out
+
+    section "Release deploy preflight"
+    if [[ "${RUN_PREFLIGHT}" == "0" ]]; then
+        skip "disabled by --no-preflight"
+        return 0
+    fi
+
+    if [[ ! -f deploy/poll.sh ]]; then
+        fail "missing deploy/poll.sh"
+        return 0
+    fi
+
+    if out="$(bash deploy/poll.sh --check 2>&1)"; then
+        if [[ "${VERBOSE}" == "1" ]]; then
+            ok "deploy/poll.sh"
+            printf '%s\n' "${out}"
+        else
+            ok "release deploy configuration"
+        fi
+    else
+        fail "deploy/poll.sh --check"
+        printf '%s\n' "${out}" >&2
+    fi
+}
+
 check_bash_syntax
 check_shellcheck
 check_python_syntax
@@ -367,6 +395,7 @@ check_exec_bits
 check_env_hygiene
 check_preflight
 check_auto_update_preflight
+check_deploy_preflight
 
 printf '\n'
 if [[ "${FAILURES}" -eq 0 && "${STRICT}" == "1" && "${WARNINGS}" -gt 0 ]]; then
