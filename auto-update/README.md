@@ -101,7 +101,10 @@ than re-resolving `stable`, so a release published after the check cannot move
 the update outside the configured level.
 
 A file lock (`~/.local/state/homelab/auto-update.lock`) prevents overlapping
-runs.
+runs. An apply run also takes a shared lock on
+`~/.local/state/homelab/deploy.lock`; if a release deploy is in progress, the
+automatic update skips this run rather than changing the host at the same time.
+The release poller takes the exclusive side of the same lock.
 
 ## Configuration
 

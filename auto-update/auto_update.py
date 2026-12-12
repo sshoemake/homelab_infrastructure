@@ -46,6 +46,7 @@ CONF_FILE = SCRIPT_DIR / "auto-update.conf"
 STATE_DIR = Path.home() / ".local" / "state" / "homelab"
 LOG_FILE = STATE_DIR / "auto_update.log"
 LOCK_FILE = STATE_DIR / "auto-update.lock"
+DEPLOY_LOCK_FILE = STATE_DIR / "deploy.lock"
 
 DEFAULT_CONFIG = {
     "enabled": "1",
@@ -636,6 +637,19 @@ def main():
         log("ERROR: another auto-update run is already in progress.")
         return 1
 
+    # Release deploys and automatic updates must not change the host at the
+    # same time. A shared lock blocks the poller's exclusive deploy lock and
+    # lets this run yield when a release deploy is already in progress.
+    deploy_lock_handle = DEPLOY_LOCK_FILE.open("w", encoding="utf-8")
+    try:
+        fcntl.flock(deploy_lock_handle.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        deploy_lock_handle.close()
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+        lock_handle.close()
+        log("A release deploy is in progress; skipping automatic updates this run.")
+        return 0
+
     try:
         if print_mode:
             print()
@@ -663,6 +677,8 @@ def main():
 
         return 1 if results["failed"] else 0
     finally:
+        fcntl.flock(deploy_lock_handle.fileno(), fcntl.LOCK_UN)
+        deploy_lock_handle.close()
         fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
         lock_handle.close()
 

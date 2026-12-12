@@ -57,9 +57,11 @@ Run from the repository root:
 ```
 
 The script verifies the release digest, backs up PostgreSQL, runs migrations,
-recreates only `web`, and checks the public HTTPS endpoint. The default release
-deploy does not change the PostgreSQL image and does not restart Traefik (use
-`--traefik` for a Traefik upgrade).
+recreates only `web`, and checks the public HTTPS endpoint. It also asserts that
+`/api/v1/version/` reports the exact release tag, so a stale container or proxy
+cannot pass validation. The default release deploy does not change the
+PostgreSQL image and does not restart Traefik (use `--traefik` for a Traefik
+upgrade).
 
 Modes that change production ask for confirmation before doing so. Pass `--yes`
 to skip the prompt; when stdin is not a TTY (for example under cron),
@@ -68,6 +70,20 @@ does not prompt.
 
 ```bash
 ./meal_project/compose/deploy.sh v2.4.0 --yes
+```
+
+## Automatic release deploys
+
+The M2 poller in [`deploy/poll.sh`](../../deploy/poll.sh) checks for new
+Meal_Project release tags every minute. For each strictly newer `vX.Y.Z` tag it
+runs this same deploy helper with `--yes`, then verifies the public version
+endpoint. See [Release Deploys](../../deploy/README.md).
+
+A failed release is blocked from automatic retries so the poller cannot loop.
+After fixing the release, clear the block on the M2:
+
+```bash
+./deploy/poll.sh --clear-block meal
 ```
 
 ## Roll back
