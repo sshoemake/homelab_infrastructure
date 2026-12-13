@@ -50,6 +50,21 @@ Send a failure notification:
         "Backup Failed" \
         "Meal_Project backup encountered an error."
 
+Every message is sent as `multipart/alternative`. The plain-text body is always
+included, and a styled HTML body is generated automatically from the message:
+
+- status pill colored green for success and red for failure,
+- host and timestamp metadata,
+- the message in a readable card with line breaks preserved.
+
+To send a fully custom HTML report, pass it as the fourth argument. The plain
+message is still used as the text-only fallback:
+
+    ./notifications/notify.sh success \
+        "Daily Monitoring Report" \
+        "See the HTML report for details." \
+        /path/to/report.html
+
 ## Logging
 
 Notification activity is logged to:
