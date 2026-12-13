@@ -115,7 +115,7 @@ The workflow never deploys. The M2 poller does that after it sees the tag.
 
 `deploy/converge.sh <tag>`:
 
-1. requires a clean tracked working tree,
+1. requires a clean tracked working tree (untracked runtime files are allowed),
 2. fetches tags and `origin/main`,
 3. verifies the tag commit is reachable from `origin/main`,
 4. records the previous tag and commit,
@@ -278,11 +278,12 @@ Do one supervised infrastructure converge to establish the state file:
 
 ```bash
 ./deploy/converge.sh --check
-./deploy/converge.sh <tag> --yes
+./deploy/converge.sh <tag> --yes --force
 ./deploy/poll.sh --plan
 ```
 
-After that, publishing a tag is enough.
+Use `--force` for the first converge so every stack is reconciled and
+health-checked, not just recorded. After that, publishing a tag is enough.
 
 ## Logs and state
 
