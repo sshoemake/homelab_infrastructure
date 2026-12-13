@@ -206,13 +206,19 @@ confirm() {
     [[ "${answer}" =~ ^[Yy]([Ee][Ss])?$ ]]
 }
 
+tracked_tree_dirty() {
+    [[ -n "$(git -C "${REPO_ROOT}" status --porcelain --untracked-files=no)" ]]
+}
+
 require_clean_tree() {
     local dirty
 
-    dirty="$(git -C "${REPO_ROOT}" status --porcelain)"
+    # Untracked runtime files (logs, local overrides) are expected on the host.
+    # The release checkout refuses to proceed if one would be overwritten.
+    dirty="$(git -C "${REPO_ROOT}" status --porcelain --untracked-files=no)"
     if [[ -n "${dirty}" ]]; then
         printf '%s\n' "${dirty}" >&2
-        die "The working tree is not clean. Commit, stash, or restore local changes before converging."
+        die "The tracked working tree is not clean. Commit, stash, or restore tracked changes before converging."
     fi
 }
 
@@ -427,10 +433,10 @@ check() {
         failures=$((failures + 1))
     fi
 
-    if [[ -n "$(git -C "${REPO_ROOT}" status --porcelain)" ]]; then
-        printf '  note working tree has uncommitted changes; apply will refuse to run\n'
+    if tracked_tree_dirty; then
+        printf '  note tracked working tree has uncommitted changes; apply will refuse to run\n'
     else
-        printf '  ok   working tree is clean\n'
+        printf '  ok   tracked working tree is clean\n'
     fi
 
     if mkdir -p -- "${STATE_DIR}" 2>/dev/null \
@@ -461,11 +467,12 @@ check() {
 }
 
 print_plan() {
-    local requested_tag="$1" current_tag current_commit failed
+    local requested_tag="$1" current_tag current_commit failed recorded_commit
 
     current_commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
     current_tag="$(tag_for_commit "${current_commit}")"
     PREVIOUS_TAG="$(read_state_value "${STATE_FILE}" DEPLOYED_TAG)"
+    recorded_commit="$(read_state_value "${STATE_FILE}" DEPLOYED_COMMIT)"
     failed="$(read_state_value "${STATE_FILE}" FAILED_TAG)"
 
     if [[ -z "${requested_tag}" ]]; then
@@ -513,9 +520,12 @@ print_plan() {
 
     if [[ "${failed}" == "${requested_tag}" ]]; then
         printf '  status:     BLOCKED (clear with ./deploy/poll.sh --clear-block infra)\n'
-    elif [[ -n "$(git -C "${REPO_ROOT}" status --porcelain)" ]]; then
-        printf '  status:     DIRTY (apply will refuse to run)\n'
-    elif [[ -n "${TARGET_COMMIT}" && "${TARGET_COMMIT}" == "${current_commit}" && -z "${FORCE}" ]]; then
+    elif tracked_tree_dirty; then
+        printf '  status:     DIRTY (tracked changes; apply will refuse to run)\n'
+    elif [[ -n "${TARGET_COMMIT}" \
+        && "${TARGET_COMMIT}" == "${current_commit}" \
+        && "${recorded_commit}" == "${TARGET_COMMIT}" \
+        && "${FORCE}" != "1" ]]; then
         printf '  status:     UP TO DATE\n'
     else
         printf '  status:     READY\n'
@@ -649,7 +659,7 @@ acquire_lock() {
 }
 
 run_apply() {
-    local requested_tag="$1" current_commit
+    local requested_tag="$1" current_commit recorded_commit
 
     require_clean_tree
     fetch_remote
@@ -658,8 +668,9 @@ run_apply() {
     ensure_reachable_from_main "${TARGET_COMMIT}" "${requested_tag}"
 
     current_commit="$(git -C "${REPO_ROOT}" rev-parse HEAD)"
+    recorded_commit="$(read_state_value "${STATE_FILE}" DEPLOYED_COMMIT)"
     PREVIOUS_TAG="$(read_state_value "${STATE_FILE}" DEPLOYED_TAG)"
-    PREVIOUS_COMMIT="$(read_state_value "${STATE_FILE}" DEPLOYED_COMMIT)"
+    PREVIOUS_COMMIT="${recorded_commit}"
 
     # Roll back to what was actually deployed when the state file records it;
     # otherwise fall back to the current checkout.
@@ -691,10 +702,12 @@ run_apply() {
     fi
     printf '\n\n'
 
-    if [[ "${TARGET_COMMIT}" == "${current_commit}" ]] \
+    if [[ -n "${recorded_commit}" ]] \
+        && [[ "${TARGET_COMMIT}" == "${current_commit}" ]] \
+        && [[ "${recorded_commit}" == "${TARGET_COMMIT}" ]] \
         && [[ "${EXISTING_FAILED_TAG}" != "${requested_tag}" ]] \
         && [[ "${FORCE}" != "1" ]]; then
-        log "Checkout is already at ${requested_tag}; nothing to apply."
+        log "Checkout is already at ${requested_tag} and it is recorded as deployed; nothing to apply."
         write_state \
             "${requested_tag}" \
             "${TARGET_COMMIT}" \
