@@ -166,6 +166,7 @@ Usage:
   ./meal_project/compose/deploy.sh --smoke <release-tag>
   ./meal_project/compose/deploy.sh --db-upgrade [X.Y] [--yes]
   ./meal_project/compose/deploy.sh --traefik [vX.Y.Z] [--yes]
+  ./meal_project/compose/deploy.sh --traefik --reconcile [--yes]
   ./meal_project/compose/deploy.sh --check [--host]
   ./meal_project/compose/deploy.sh --help
 
@@ -175,6 +176,10 @@ Flags:
   --check  Validate repository paths and required files, then exit. It does not
            need Docker, flock, or a TTY.
   --host   With --check, also require the host-only .env files.
+  --reconcile
+           With --traefik, recreate Traefik from the current Compose and static
+           configuration even when the pinned version is unchanged. Used by
+           deploy/converge.sh after an infrastructure release changes traefik/.
 
 Examples:
   ./meal_project/compose/deploy.sh v2.4.0
@@ -183,6 +188,7 @@ Examples:
   ./meal_project/compose/deploy.sh --db-upgrade 18.7
   ./meal_project/compose/deploy.sh --traefik v3.8.0
   ./meal_project/compose/deploy.sh --traefik v3.8.0 --yes
+  ./meal_project/compose/deploy.sh --traefik --reconcile --yes
 
 The --smoke mode runs the release image with production settings against a
 throwaway PostgreSQL instance on loopback only. It does not touch production
@@ -380,6 +386,7 @@ SMOKE_COMPOSE=()
 
 DB_TARGET_VERSION=""
 TRAEFIK_TARGET_VERSION=""
+RECONCILE=0
 DB_PREVIOUS_PIN=""
 DB_PIN_APPLIED=0
 
@@ -402,6 +409,9 @@ for arg in "$@"; do
             ;;
         --host)
             CHECK_HOST=1
+            ;;
+        --reconcile)
+            RECONCILE=1
             ;;
         --rollback|--db-upgrade|--traefik|--smoke)
             [[ -z "${mode_flag}" ]] || { usage >&2; exit 2; }
@@ -462,6 +472,10 @@ case "${mode_flag}" in
         require_release_tag "${RELEASE_TAG}"
         ;;
 esac
+
+if [[ "${RECONCILE}" == "1" && "${MODE}" != "traefik" ]]; then
+    die "--reconcile is only supported with --traefik."
+fi
 
 for command in docker curl flock seq grep mktemp python3 awk find sort; do
     command -v "${command}" >/dev/null 2>&1 || die "Required command not found: ${command}"
@@ -1066,7 +1080,12 @@ check_traefik_routes() {
 }
 
 run_traefik() {
-    local target previous previous_pin backup_dir host_arch image_platform source
+    local target previous previous_pin backup_dir host_arch image_platform source action
+
+    action="upgrade"
+    if [[ "${RECONCILE}" == "1" ]]; then
+        action="reconcile"
+    fi
 
     [[ -f "${TRAEFIK_ENV_FILE}" ]] \
         || die "Traefik environment file not found: ${TRAEFIK_ENV_FILE}. Create it from ${TRAEFIK_DIR}/.env.example."
@@ -1115,15 +1134,25 @@ run_traefik() {
             set_traefik_env_version "${target}"
             log "Updated TRAEFIK_VERSION in ${TRAEFIK_ENV_FILE}: ${previous_pin} -> ${target}"
         fi
-        log "Traefik is already running ${target}; nothing to do."
-        return 0
+        if [[ "${RECONCILE}" != "1" ]]; then
+            log "Traefik is already running ${target}; nothing to do."
+            return 0
+        fi
+        log "Traefik is already running ${target}; reconciling configuration."
     fi
 
-    log "Traefik upgrade: ${previous} -> ${target} (target from ${source})"
-
-    if ! confirm "Upgrade Traefik ${previous} -> ${target}?"; then
-        log "Traefik upgrade cancelled."
-        return 0
+    if [[ "${RECONCILE}" == "1" ]]; then
+        log "Traefik reconcile: ${target} (target from ${source})"
+        if ! confirm "Reconcile Traefik ${target} from the current configuration?"; then
+            log "Traefik reconcile cancelled."
+            return 0
+        fi
+    else
+        log "Traefik upgrade: ${previous} -> ${target} (target from ${source})"
+        if ! confirm "Upgrade Traefik ${previous} -> ${target}?"; then
+            log "Traefik upgrade cancelled."
+            return 0
+        fi
     fi
 
     traefik_compose config --quiet \
@@ -1175,18 +1204,18 @@ run_traefik() {
         warn "Traefik recreation failed."
         traefik_compose logs --tail=100 traefik >&2 || true
         if restore_traefik_version "${previous}" "${backup_dir}"; then
-            die "Traefik upgrade failed; previous version ${previous} was restored. Backup: ${backup_dir}"
+            die "Traefik ${action} failed; previous version ${previous} was restored. Backup: ${backup_dir}"
         fi
-        die "Traefik upgrade and automatic rollback both failed. Backup: ${backup_dir}. Manual recovery required."
+        die "Traefik ${action} and automatic rollback both failed. Backup: ${backup_dir}. Manual recovery required."
     fi
 
     if ! wait_for_traefik_version "${target}" >/dev/null; then
         warn "Traefik did not report the expected version ${target}."
         traefik_compose logs --tail=100 traefik >&2 || true
         if restore_traefik_version "${previous}" "${backup_dir}"; then
-            die "Traefik upgrade verification failed; previous version ${previous} was restored. Backup: ${backup_dir}"
+            die "Traefik ${action} verification failed; previous version ${previous} was restored. Backup: ${backup_dir}"
         fi
-        die "Traefik upgrade verification and automatic rollback both failed. Backup: ${backup_dir}. Manual recovery required."
+        die "Traefik ${action} verification and automatic rollback both failed. Backup: ${backup_dir}. Manual recovery required."
     fi
 
     log "Traefik ${target} is running."
@@ -1195,8 +1224,12 @@ run_traefik() {
         warn "One or more public routes did not respond; run ./updates/health.sh to investigate."
     fi
 
-    log "Traefik upgrade completed successfully."
-    log "Previous version: ${previous}"
+    if [[ "${RECONCILE}" == "1" ]]; then
+        log "Traefik reconcile completed successfully."
+    else
+        log "Traefik upgrade completed successfully."
+        log "Previous version: ${previous}"
+    fi
     log "Installed version: ${target}"
     log "Backup:          ${backup_dir}"
     log "Certificate storage (data/acme.json) and the traefik_public network were preserved."

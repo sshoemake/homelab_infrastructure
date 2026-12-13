@@ -64,7 +64,7 @@ die() {
 usage() {
     cat <<'USAGE'
 Usage:
-  ./homeassistant/deploy.sh {status|backup|preflight|pull-test|upgrade|recover}
+  ./homeassistant/deploy.sh {status|backup|preflight|pull-test|upgrade|reconcile|recover}
   ./homeassistant/deploy.sh --check [--host]
   ./homeassistant/deploy.sh --help
 
@@ -74,6 +74,8 @@ Operations:
   preflight   Check upgrade prerequisites without changing anything
   pull-test   Pull and validate the target image without installing it
   upgrade     Pull and install a target image (non-interactive)
+  reconcile   Recreate Home Assistant from the current Compose configuration
+              without changing the pinned image
   recover     Resume or roll back an interrupted upgrade transaction
   --check     Validate repository paths and required files, then exit
   --help      Show this help
@@ -1382,6 +1384,72 @@ upgrade() {
     log "Transaction: ${TRANSACTION_DIR}"
 }
 
+reconcile() {
+    local configured_image
+    local current_image
+    local current_image_id
+    local current_version
+    local http_ready=0
+
+    [[ "$(uname -m)" == "aarch64" ]] \
+        || die "This reconcile procedure requires an ARM64 host."
+
+    [[ -f "${ENV_FILE}" ]] || die "Home Assistant .env file not found."
+    [[ -f "${COMPOSE_FILE}" ]] || die "Home Assistant Compose file not found."
+    [[ -d "${HA_CONFIG_DIR}" ]] || die "Home Assistant configuration directory not found."
+
+    docker inspect homeassistant >/dev/null 2>&1 \
+        || die "Home Assistant container does not exist."
+    [[ "$(docker inspect homeassistant --format '{{.State.Running}}')" == "true" ]] \
+        || die "Home Assistant is not running."
+
+    configured_image="$(grep '^HA_IMAGE=' "${ENV_FILE}" | cut -d= -f2-)"
+    [[ -n "${configured_image}" ]] || die "HA_IMAGE is missing from .env."
+
+    current_image="$(docker inspect homeassistant --format '{{.Config.Image}}')"
+    current_image_id="$(docker inspect homeassistant --format '{{.Image}}')"
+    current_version="$(cat "${HA_CONFIG_DIR}/.HA_VERSION" 2>/dev/null || true)"
+
+    [[ "${configured_image}" == "${current_image}" ]] \
+        || die "Configured image and running image do not match."
+
+    log "Validating Compose configuration."
+    compose config --quiet || die "Home Assistant Compose configuration validation failed."
+
+    log "Creating pre-reconcile backup."
+    run_backup_safely || die "Pre-reconcile backup failed; no changes were made."
+
+    log "Recreating Home Assistant with the current configuration."
+    compose up -d --force-recreate homeassistant \
+        || die "Could not recreate Home Assistant from the current configuration."
+
+    if [[ -n "${current_version}" && "${current_version}" != "unknown" ]]; then
+        verify_homeassistant_runtime \
+            "${configured_image}" \
+            "${current_image_id}" \
+            "${current_version}"
+    else
+        log "Installed version file is unavailable; verifying image and HTTP only."
+        for _ in {1..60}; do
+            if curl --fail --silent --output /dev/null \
+                --proto-default http --max-time 5 localhost:8123/; then
+                http_ready=1
+                break
+            fi
+            sleep 5
+        done
+        (( http_ready == 1 )) \
+            || die "Home Assistant did not become HTTP-ready within 5 minutes."
+        [[ "$(docker inspect homeassistant --format '{{.State.Running}}')" == "true" ]] \
+            || die "Home Assistant container is not running after reconcile."
+        [[ "$(docker inspect homeassistant --format '{{.Config.Image}}')" == "${configured_image}" ]] \
+            || die "Recreated Home Assistant is not using the configured image."
+    fi
+
+    log "Home Assistant reconcile completed successfully."
+    log "Image: ${configured_image}"
+}
+
 main() {
     local command="${1:-}"
     local host_mode=0
@@ -1512,6 +1580,26 @@ main() {
                 || die "Timed out waiting for another Home Assistant upgrade operation."
 
             upgrade
+            ;;
+        reconcile)
+            command -v python3 >/dev/null 2>&1 || die "Python 3 is unavailable."
+            command -v flock >/dev/null 2>&1 || die "flock is unavailable."
+            command -v find >/dev/null 2>&1 || die "find is unavailable."
+            command -v sha256sum >/dev/null 2>&1 || die "sha256sum is unavailable."
+            command -v tar >/dev/null 2>&1 || die "tar is unavailable."
+            command -v curl >/dev/null 2>&1 || die "curl is unavailable."
+            command -v sudo >/dev/null 2>&1 || die "sudo is unavailable."
+
+            mkdir -p "${HOME}/backups/homeassistant"
+            chmod 700 "${HOME}/backups/homeassistant"
+            mkdir -p "${BACKUP_ROOT}"
+            chmod 700 "${BACKUP_ROOT}"
+
+            exec 9>"${LOCK_FILE}"
+            flock -w 300 9 \
+                || die "Timed out waiting for another Home Assistant operation."
+
+            reconcile
             ;;
         recover)
             command -v python3 >/dev/null 2>&1 || die "Python 3 is unavailable."

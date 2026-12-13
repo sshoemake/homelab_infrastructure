@@ -28,6 +28,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes shellcheck
 
+      - name: Run repository checks
+        run: ./scripts/check.sh
+
       - name: Create isolated host environment files
         run: |
           cp portainer/compose/.env.example portainer/compose/.env

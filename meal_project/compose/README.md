@@ -75,9 +75,14 @@ does not prompt.
 ## Automatic release deploys
 
 The M2 poller in [`deploy/poll.sh`](../../deploy/poll.sh) checks for new
-Meal_Project release tags every minute. For each strictly newer `vX.Y.Z` tag it
-runs this same deploy helper with `--yes`, then verifies the public version
-endpoint. See [Release Deploys](../../deploy/README.md).
+Meal_Project release tags every two minutes. For each strictly newer `vX.Y.Z`
+tag it runs this same deploy helper with `--yes`, then verifies the public
+version endpoint. See [Release Deploys](../../deploy/README.md).
+
+Infrastructure releases use the same poller. When an infrastructure tag changes
+`meal_project/`, `deploy/converge.sh` re-runs this helper with the currently
+deployed `CURRENT_TAG` from `deploy.state`, so configuration changes can be
+applied without changing the application release.
 
 A failed release is blocked from automatic retries so the poller cannot loop.
 After fixing the release, clear the block on the M2:

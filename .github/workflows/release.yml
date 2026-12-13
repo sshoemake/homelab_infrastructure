@@ -1,0 +1,122 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        required: true
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Validate and publish infrastructure release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out main with tags
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          # A ruleset that blocks tag creation by the default token can be
+          # bypassed with a RELEASE_TOKEN repository secret (contents: write).
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
+
+      - name: Configure Git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes shellcheck
+
+      - name: Run repository checks
+        run: ./scripts/check.sh
+
+      - name: Create isolated host environment files
+        run: |
+          cp portainer/compose/.env.example portainer/compose/.env
+          cp traefik/.env.example traefik/.env
+          cp homeassistant/compose/.env.example homeassistant/compose/.env
+          cp meal_project/compose/.env.example meal_project/compose/.env.prod
+
+      - name: Run host validation
+        run: ./scripts/sanity-check.sh --host
+
+      - name: Compute release version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -Eeuo pipefail
+
+          latest="$(git tag --list | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+          if [[ -z "${latest}" ]]; then
+            latest="0.0.0"
+          fi
+
+          IFS=. read -r major minor patch <<< "${latest}"
+
+          case "${BUMP}" in
+            major)
+              major=$((major + 1))
+              minor=0
+              patch=0
+              ;;
+            minor)
+              minor=$((minor + 1))
+              patch=0
+              ;;
+            patch)
+              patch=$((patch + 1))
+              ;;
+            *)
+              echo "Unknown bump: ${BUMP}" >&2
+              exit 1
+              ;;
+          esac
+
+          version="${major}.${minor}.${patch}"
+
+          if git rev-parse --verify --quiet "refs/tags/${version}" >/dev/null; then
+            echo "Tag ${version} already exists." >&2
+            exit 1
+          fi
+
+          echo "Previous tag: ${latest}"
+          echo "Next tag:     ${version}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create and push tag
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git tag -a "${VERSION}" -m "Infrastructure release ${VERSION}"
+          git push origin "refs/tags/${VERSION}"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "${VERSION}" \
+            --verify-tag \
+            --title "${VERSION}" \
+            --generate-notes \
+            --target main

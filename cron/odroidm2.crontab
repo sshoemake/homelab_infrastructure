@@ -17,6 +17,8 @@
 0 5 * * * /home/odroid/homelab_infrastructure/updates/daily_cycle.sh >> /home/odroid/.local/state/homelab/daily_cycle_cron.log 2>&1
 
 # Release-driven deployments
-# Poll for new release tags every minute. The poller exits quietly when there
-# is nothing to deploy and records failures for manual review.
-* * * * * /home/odroid/homelab_infrastructure/deploy/poll.sh >> /home/odroid/.local/state/homelab/deploy_cron.log 2>&1
+# Poll for new release tags every 2 minutes. The stable wrapper falls back to a
+# last-known-good copy if a release breaks the repository poller. The poller
+# exits quietly when there is nothing to deploy and records failures for
+# manual review.
+*/2 * * * * /home/odroid/.local/bin/homelab-deploy-poll >> /home/odroid/.local/state/homelab/deploy_cron.log 2>&1
