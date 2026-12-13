@@ -62,11 +62,12 @@ APPLY_ACTIVE=0
 ROLLBACK_DONE=0
 STACKS_APPLIED=0
 
-if [[ "${HOMELAB_CONVERGE_SNAPSHOT:-0}" == "1" ]]; then
-    readonly SNAPSHOT_FILE="${BASH_SOURCE[0]}"
-else
-    SNAPSHOT_FILE=""
+SNAPSHOT_FILE=""
+if [[ -n "${HOMELAB_CONVERGE_SNAPSHOT_FILE:-}" \
+    && "${BASH_SOURCE[0]}" == "${HOMELAB_CONVERGE_SNAPSHOT_FILE}" ]]; then
+    SNAPSHOT_FILE="${HOMELAB_CONVERGE_SNAPSHOT_FILE}"
 fi
+readonly SNAPSHOT_FILE
 
 declare -A STACK_CHANGED=(
     [portainer]=0
@@ -93,7 +94,7 @@ die()  { log "ERROR: $*"; exit 1; }
 snapshot_and_reexec() {
     local snapshot
 
-    [[ "${HOMELAB_CONVERGE_SNAPSHOT:-0}" == "1" ]] && return 0
+    [[ -n "${SNAPSHOT_FILE}" ]] && return 0
 
     mkdir -p -- "${STATE_DIR}"
     chmod 700 "${STATE_DIR}" 2>/dev/null || true
@@ -102,7 +103,9 @@ snapshot_and_reexec() {
     cp -- "${BASH_SOURCE[0]}" "${snapshot}"
     chmod 700 "${snapshot}"
 
-    export HOMELAB_CONVERGE_SNAPSHOT=1
+    # Child processes inherit this marker. Only the process whose BASH_SOURCE
+    # matches the recorded snapshot may treat itself as the running snapshot.
+    export HOMELAB_CONVERGE_SNAPSHOT_FILE="${snapshot}"
     export HOMELAB_CONVERGE_ROOT="${REPO_ROOT}"
     exec bash "${snapshot}" "$@"
 }
@@ -614,7 +617,9 @@ on_exit() {
 
     trap - EXIT
 
-    if [[ -n "${SNAPSHOT_FILE}" ]]; then
+    # Never remove anything that is not our own temp snapshot, even if a child
+    # process inherited the snapshot marker.
+    if [[ -n "${SNAPSHOT_FILE}" && "${SNAPSHOT_FILE}" == "${STATE_DIR}"/.converge.* ]]; then
         rm -f -- "${SNAPSHOT_FILE}"
     fi
 

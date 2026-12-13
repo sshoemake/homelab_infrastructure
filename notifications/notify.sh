@@ -7,6 +7,10 @@
 #   notify.sh failure "Subject" "Message"
 #   notify.sh success "Subject" "Plain text" "/path/to/report.html"
 #
+# Without an HTML file, a styled HTML body is generated from the plain message.
+# Both bodies are sent as multipart/alternative, so text-only clients still get
+# a readable message.
+#
 
 set -Eeuo pipefail
 
@@ -33,6 +37,81 @@ log() {
 usage() {
     echo "Usage: $0 <success|failure> <subject> <message> [html_file]" >&2
     exit 2
+}
+
+html_escape() {
+    sed -e 's/&/\&amp;/g' \
+        -e 's/</\&lt;/g' \
+        -e 's/>/\&gt;/g' \
+        -e 's/"/\&quot;/g' \
+        -e "s/'/\&#39;/g"
+}
+
+render_html() {
+    local status="$1" subject="$2" message="$3" host="$4" timestamp="$5"
+    local color label subject_html message_html host_html timestamp_html
+
+    case "$status" in
+        success)
+            color="#1a7f37"
+            label="SUCCESS"
+            ;;
+        failure)
+            color="#cf222e"
+            label="FAILURE"
+            ;;
+    esac
+
+    subject_html="$(printf '%s' "$subject" | html_escape)"
+    message_html="$(printf '%s' "$message" | html_escape)"
+    host_html="$(printf '%s' "$host" | html_escape)"
+    timestamp_html="$(printf '%s' "$timestamp" | html_escape)"
+
+    cat <<EOF
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${subject_html}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f6f8fa;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#1f2328;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f6f8fa;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;background-color:#ffffff;border:1px solid #d0d7de;border-radius:12px;overflow:hidden;">
+          <tr>
+            <td style="background-color:#24292f;padding:22px 24px;color:#ffffff;">
+              <div style="font-size:11px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;color:#8b949e;">Homelab Notification</div>
+              <div style="margin-top:6px;font-size:22px;font-weight:600;line-height:1.3;">${subject_html}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:24px;">
+              <span style="display:inline-block;padding:4px 10px;border-radius:999px;background-color:${color};color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.08em;">${label}</span>
+              <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-top:18px;font-size:13px;color:#57606a;">
+                <tr>
+                  <td style="width:70px;padding:4px 0;">Host</td>
+                  <td style="padding:4px 0;color:#1f2328;font-weight:600;">${host_html}</td>
+                </tr>
+                <tr>
+                  <td style="padding:4px 0;">Time</td>
+                  <td style="padding:4px 0;color:#1f2328;font-weight:600;">${timestamp_html}</td>
+                </tr>
+              </table>
+              <div style="margin-top:20px;padding:16px 18px;background-color:#f6f8fa;border:1px solid #d0d7de;border-left:4px solid ${color};border-radius:8px;font-size:14px;line-height:1.6;white-space:pre-wrap;word-break:break-word;">${message_html}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:14px 24px;border-top:1px solid #d0d7de;background-color:#f6f8fa;color:#57606a;font-size:12px;">Sent by homelab_infrastructure on ${host_html}</td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
+EOF
 }
 
 # --------------------------------------------------
@@ -88,43 +167,42 @@ fi
 HOST="$(hostname)"
 TIMESTAMP="$(date '+%Y-%m-%d %H:%M:%S %Z')"
 EMAIL_SUBJECT="[$STATUS] $SUBJECT"
+BOUNDARY="=_homelab_$$_$(date +%s)"
+
+PLAIN_BODY="Infrastructure Notification
+Host: ${HOST}
+Time: ${TIMESTAMP}
+Status: ${STATUS}
+
+${MESSAGE}"
 
 if {
     printf 'To: %s\n' "$NOTIFY_TO"
     printf 'Subject: %s\n' "$EMAIL_SUBJECT"
     printf 'Date: %s\n' "$(date -R)"
 
+    printf 'MIME-Version: 1.0\n'
+    printf 'Content-Type: multipart/alternative; boundary="%s"\n' "$BOUNDARY"
+    printf '\n'
+
+    printf '%s\n' "--$BOUNDARY"
+    printf 'Content-Type: text/plain; charset=UTF-8\n'
+    printf 'Content-Transfer-Encoding: 8bit\n'
+    printf '\n'
+    printf '%s\n' "$PLAIN_BODY"
+
+    printf '\n%s\n' "--$BOUNDARY"
+    printf 'Content-Type: text/html; charset=UTF-8\n'
+    printf 'Content-Transfer-Encoding: 8bit\n'
+    printf '\n'
+
     if [[ -n "$HTML_FILE" ]]; then
-        BOUNDARY="=_homelab_${$}_$(date +%s)"
-
-        printf 'MIME-Version: 1.0\n'
-        printf 'Content-Type: multipart/alternative; boundary="%s"\n' "$BOUNDARY"
-        printf '\n'
-
-        printf '%s\n' "--$BOUNDARY"
-        printf 'Content-Type: text/plain; charset=UTF-8\n'
-        printf 'Content-Transfer-Encoding: 8bit\n'
-        printf '\n'
-        printf 'Infrastructure Notification\n'
-        printf 'Host: %s\n' "$HOST"
-        printf 'Time: %s\n' "$TIMESTAMP"
-        printf 'Status: %s\n\n' "$STATUS"
-        printf '%s\n' "$MESSAGE"
-
-        printf '\n%s\n' "--$BOUNDARY"
-        printf 'Content-Type: text/html; charset=UTF-8\n'
-        printf 'Content-Transfer-Encoding: 8bit\n'
-        printf '\n'
         cat "$HTML_FILE"
-        printf '\n%s--\n' "--$BOUNDARY"
     else
-        printf '\n'
-        printf 'Infrastructure Notification\n'
-        printf 'Host: %s\n' "$HOST"
-        printf 'Time: %s\n' "$TIMESTAMP"
-        printf 'Status: %s\n\n' "$STATUS"
-        printf '%s\n' "$MESSAGE"
+        render_html "$STATUS" "$SUBJECT" "$MESSAGE" "$HOST" "$TIMESTAMP"
     fi
+
+    printf '\n%s--\n' "--$BOUNDARY"
 } | "$MSMTP_BIN" -a "$MSMTP_ACCOUNT" -t 2>>"$LOG_FILE"; then
 
     log "SUCCESS: Email delivered to $NOTIFY_TO: $EMAIL_SUBJECT"

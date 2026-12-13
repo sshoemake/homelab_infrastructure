@@ -20,6 +20,8 @@ umask 077
 readonly REPO_ROOT="${HOMELAB_REPO_ROOT:-${HOME}/homelab_infrastructure}"
 readonly LKG_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/homelab/deploy"
 
+PREFLIGHT_ERROR=""
+
 valid_python() {
     local path="$1"
     [[ -f "${path}" ]] || return 1
@@ -28,14 +30,17 @@ valid_python() {
 }
 
 poller_usable() {
-    local root="$1"
+    local root="$1" output
 
     [[ -x "${root}/deploy/poll.sh" ]] || return 1
     valid_python "${root}/deploy/poll.py" || return 1
 
     # A release can pass a syntax check and still fail at import time or fail
     # its own preflight. Run the cheap read-only check before trusting it.
-    HOMELAB_REPO_ROOT="${root}" "${root}/deploy/poll.sh" --check >/dev/null 2>&1
+    if ! output="$(HOMELAB_REPO_ROOT="${root}" "${root}/deploy/poll.sh" --check 2>&1)"; then
+        PREFLIGHT_ERROR="${output}"
+        return 1
+    fi
 }
 
 if poller_usable "${REPO_ROOT}"; then
@@ -46,6 +51,9 @@ fi
 if [[ -x "${LKG_DIR}/poll.sh" ]] && valid_python "${LKG_DIR}/poll.py"; then
     printf '[%s] WARNING: %s/deploy/poll.sh failed its preflight; using %s\n' \
         "$(date '+%Y-%m-%d %H:%M:%S')" "${REPO_ROOT}" "${LKG_DIR}" >&2
+    if [[ -n "${PREFLIGHT_ERROR}" ]]; then
+        printf '%s\n' "${PREFLIGHT_ERROR}" | sed 's/^/    /' >&2
+    fi
     export HOMELAB_REPO_ROOT="${REPO_ROOT}"
     exec "${LKG_DIR}/poll.sh" "$@"
 fi
