@@ -2,8 +2,8 @@
 #
 # Release-driven deployment poller wrapper.
 #
-# Cron runs this every minute. It exits quietly when there is nothing to do and
-# exits non-zero only when a deploy attempt failed. See deploy/README.md.
+# Cron runs this every two minutes. It exits quietly when there is nothing to do
+# and exits non-zero only when a deploy attempt failed. See deploy/README.md.
 #
 
 set -Eeuo pipefail

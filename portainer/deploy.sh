@@ -8,6 +8,7 @@
 #   ./portainer/deploy.sh status
 #   ./portainer/deploy.sh versions
 #   ./portainer/deploy.sh 2.46.0 [--yes]
+#   ./portainer/deploy.sh --reconcile [--yes]
 #   ./portainer/deploy.sh --check [--host]
 #   ./portainer/deploy.sh --help
 #
@@ -105,6 +106,7 @@ Usage:
   ./portainer/deploy.sh status              Show configured and running versions
   ./portainer/deploy.sh versions            Show available stable versions
   ./portainer/deploy.sh <version> [--yes]   Deploy a specific version
+  ./portainer/deploy.sh --reconcile [--yes] Recreate with the current config
   ./portainer/deploy.sh --check [--host]    Validate paths and local files only
   ./portainer/deploy.sh --help              Show this help
 
@@ -122,6 +124,11 @@ Examples:
   ./portainer/deploy.sh upgrade --yes
   ./portainer/deploy.sh 2.46.0
   ./portainer/deploy.sh 2.46.0 --yes
+  ./portainer/deploy.sh --reconcile --yes
+
+--reconcile keeps the configured Portainer version and recreates the container
+from the current Compose file and .env. It is used by deploy/converge.sh after
+an infrastructure release changes portainer/ without changing PORTAINER_VERSION.
 
 Only stable X.Y.Z release tags are offered.
 A failed deployment automatically attempts to restore the previous version.
@@ -413,6 +420,76 @@ deploy_version() {
     log "Persistent volume portainer_data was preserved."
 }
 
+reconcile_current() {
+    local configured_version running_version_value
+    local env_backup actual_image
+
+    mkdir -p -- "${LOCK_DIR}"
+    chmod 700 "${LOCK_DIR}"
+
+    exec 9>"${LOCK_DIR}/portainer-deploy.lock"
+    flock -n 9 || die "Another Portainer deployment is already running."
+
+    configured_version="$(read_configured_version)"
+    running_version_value="$(running_version)"
+
+    docker inspect portainer >/dev/null 2>&1 \
+        || die "The existing Portainer container was not found."
+    [[ "$(docker inspect --format '{{.State.Running}}' portainer)" == "true" ]] \
+        || die "The existing Portainer container is not running."
+    [[ "${running_version_value}" == "${configured_version}" ]] \
+        || die "Configured version (${configured_version}) and running version (${running_version_value}) differ. Investigate before reconciling."
+
+    echo
+    echo "Portainer reconcile"
+    echo "-------------------"
+    printf 'Configured and running: %s\n\n' "${configured_version}"
+
+    if ! confirm "Recreate Portainer ${configured_version} from the current configuration?"; then
+        log "Reconcile cancelled."
+        return 0
+    fi
+
+    log "Validating Compose configuration."
+    compose config --quiet || die "Compose configuration validation failed."
+
+    if ! docker image inspect "${IMAGE_REPOSITORY}:${configured_version}" >/dev/null 2>&1; then
+        log "Pulling ${IMAGE_REPOSITORY}:${configured_version}"
+        docker pull "${IMAGE_REPOSITORY}:${configured_version}" \
+            || die "Image pull failed. The running Portainer was not changed."
+    fi
+
+    env_backup="$(mktemp "${COMPOSE_DIR}/.env.reconcile.XXXXXX")"
+    cp -p -- "${ENV_FILE}" "${env_backup}"
+
+    log "Recreating Portainer with the current configuration."
+    if ! compose up -d --no-deps --force-recreate portainer; then
+        warn "Compose reconcile command failed."
+        if restore_previous_version "${configured_version}" "${env_backup}"; then
+            rm -f -- "${env_backup}"
+            die "Reconcile failed; Portainer ${configured_version} was restored."
+        fi
+        rm -f -- "${env_backup}"
+        die "Reconcile failed and automatic rollback could not be verified. Manual recovery is required."
+    fi
+
+    log "Verifying the recreated Portainer container."
+    if ! actual_image="$(wait_for_version "${configured_version}")"; then
+        warn "Recreated Portainer did not pass container startup/image verification."
+        if restore_previous_version "${configured_version}" "${env_backup}"; then
+            rm -f -- "${env_backup}"
+            die "Reconcile verification failed; Portainer ${configured_version} was restored."
+        fi
+        rm -f -- "${env_backup}"
+        die "Reconcile verification and automatic rollback both failed. Manual recovery is required."
+    fi
+
+    rm -f -- "${env_backup}"
+    log "Portainer reconcile completed successfully."
+    log "Running image: ${actual_image}"
+    log "Persistent volume portainer_data was preserved."
+}
+
 upgrade_latest() {
     local configured running latest
     configured="$(read_configured_version)"
@@ -488,6 +565,7 @@ main() {
     local arg
     local check_only=0
     local check_host=0
+    local reconcile_only=0
 
     for arg in "$@"; do
         case "${arg}" in
@@ -504,6 +582,9 @@ main() {
             --host)
                 check_host=1
                 ;;
+            --reconcile)
+                reconcile_only=1
+                ;;
             --*)
                 die "Unknown option: ${arg}. Run --help for usage."
                 ;;
@@ -514,6 +595,11 @@ main() {
     done
 
     if [[ "${check_host}" == "1" && "${check_only}" != "1" ]]; then
+        usage >&2
+        exit 2
+    fi
+
+    if [[ "${reconcile_only}" == "1" && "${check_only}" == "1" ]]; then
         usage >&2
         exit 2
     fi
@@ -534,6 +620,12 @@ main() {
 
     [[ -f "${COMPOSE_FILE}" ]] || die "Compose file not found: ${COMPOSE_FILE}"
     [[ -f "${ENV_FILE}" ]] || die "Environment file not found: ${ENV_FILE}"
+
+    if [[ "${reconcile_only}" == "1" ]]; then
+        [[ $# -eq 0 ]] || { usage >&2; exit 2; }
+        reconcile_current
+        return
+    fi
 
     case "${1:-}" in
         upgrade)

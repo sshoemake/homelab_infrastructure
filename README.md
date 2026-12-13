@@ -22,7 +22,7 @@ Configuration, deployment helpers, and operational automation for the home lab.
 | Backups | Weekly PostgreSQL backup, encrypted infrastructure configuration archive, and Home Assistant backup synchronization to the C5 | [Backup overview](backups/README.md), [remote backup guide](backups/remote/README.md) |
 | Notifications | Email notifications for scheduled backup results | [Notifications README](notifications/README.md) |
 | Auto-updates | Applies eligible Traefik, Portainer, and Home Assistant updates within configurable levels after the daily check; everything else stays manual | [Auto-update README](auto-update/README.md) |
-| Release deploys | Polls for new Meal_Project release tags every minute and deploys them through the verified release helper | [Release Deploy README](deploy/README.md) |
+| Release deploys | Polls for new Meal_Project and infrastructure release tags every two minutes and deploys them through the verified release and converge helpers | [Release Deploy README](deploy/README.md) |
 | Cron | M2 schedules for DDNS, the weekly backup cycle, the daily monitoring/update cycle, and release deploys | [Cron README](cron/README.md) |
 
 ## Home Assistant

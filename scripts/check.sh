@@ -307,6 +307,7 @@ check_preflight() {
     for script in \
         portainer/deploy.sh \
         meal_project/compose/deploy.sh \
+        traefik/deploy.sh \
         homeassistant/deploy.sh
     do
         count=$((count + 1))
@@ -384,6 +385,44 @@ check_deploy_preflight() {
     else
         fail "deploy/poll.sh --check"
         printf '%s\n' "${out}" >&2
+    fi
+
+    if [[ "${STAGED}" == "1" && ! -f deploy/converge.sh ]]; then
+        skip "converge checker not present in staged tree"
+        return 0
+    fi
+
+    if [[ ! -f deploy/converge.sh ]]; then
+        fail "missing deploy/converge.sh"
+        return 0
+    fi
+
+    if out="$(bash deploy/converge.sh --check 2>&1)"; then
+        if [[ "${VERBOSE}" == "1" ]]; then
+            ok "deploy/converge.sh"
+            printf '%s\n' "${out}"
+        else
+            ok "infrastructure converge configuration"
+        fi
+    else
+        fail "deploy/converge.sh --check"
+        printf '%s\n' "${out}" >&2
+    fi
+
+    if [[ -f deploy/install.sh ]]; then
+        if out="$(bash deploy/install.sh --check 2>&1)"; then
+            if [[ "${VERBOSE}" == "1" ]]; then
+                ok "deploy/install.sh"
+                printf '%s\n' "${out}"
+            else
+                ok "release deploy installer"
+            fi
+        else
+            fail "deploy/install.sh --check"
+            printf '%s\n' "${out}" >&2
+        fi
+    else
+        fail "missing deploy/install.sh"
     fi
 }
 

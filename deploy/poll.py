@@ -9,13 +9,18 @@ Discovery uses `git ls-remote` rather than the GitHub REST API, so the poller
 needs no token and has no API rate limit. Only release tags are deployed;
 branch pushes are never picked up.
 
-Run from cron every minute, or manually:
+Infrastructure releases are converged first, and only after a supervised converge
+has recorded a deployed tag. If the converge fails, the Meal_Project deploy waits
+for the next cycle. The infrastructure converge path is deploy/converge.sh.
+
+Run from cron every two minutes, or manually:
 
     ./deploy/poll.sh --check
     ./deploy/poll.sh --plan
     ./deploy/poll.sh --apply
     ./deploy/poll.sh --status
     ./deploy/poll.sh --clear-block meal
+    ./deploy/poll.sh --clear-block infra
     ./deploy/poll.sh --pause
     ./deploy/poll.sh --resume
 """
@@ -36,7 +41,12 @@ import urllib.error
 import urllib.request
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(
+    os.environ.get(
+        "HOMELAB_REPO_ROOT",
+        str(Path(__file__).resolve().parent.parent),
+    )
+)
 CONFIG_FILE = Path(
     os.environ.get("DEPLOY_CONFIG", str(REPO_ROOT / "deploy" / "deploy.conf"))
 )
@@ -54,6 +64,8 @@ PAUSE_FILE = STATE_DIR / "deploy.pause"
 AUTO_UPDATE_LOCK_FILE = STATE_DIR / "auto-update.lock"
 
 MEAL_DEPLOY = REPO_ROOT / "meal_project" / "compose" / "deploy.sh"
+INFRA_CONVERGE = REPO_ROOT / "deploy" / "converge.sh"
+INSTALL_SCRIPT = REPO_ROOT / "deploy" / "install.sh"
 NOTIFY_SCRIPT = REPO_ROOT / "notifications" / "notify.sh"
 
 DEFAULT_CONFIG = {
@@ -65,13 +77,12 @@ DEFAULT_CONFIG = {
     "meal_tag_pattern": r"^v[0-9]+\.[0-9]+\.[0-9]+$",
     "meal_version_url": "https://sshoemake.com/api/v1/version/",
     # Infrastructure releases are tagged X.Y.Z without the "v" prefix.
-    # The converge path is added in a later change.
-    "infra_enabled": "0",
+    "infra_enabled": "1",
     "infra_repo_url": "https://github.com/sshoemake/homelab_infrastructure.git",
     "infra_tag_pattern": r"^[0-9]+\.[0-9]+\.[0-9]+$",
 }
 
-SUPPORTED_SERVICES = ("meal",)
+SUPPORTED_SERVICES = ("meal", "infra")
 
 
 def utc_now():
@@ -205,6 +216,14 @@ def meal_state_path():
     return base / "deploy.state"
 
 
+def infra_state_path():
+    return STATE_DIR / "infra_deploy.state"
+
+
+def read_infra_value(key):
+    return read_state_value(infra_state_path(), key).strip()
+
+
 def load_state():
     if not STATE_FILE.is_file():
         return {}
@@ -248,6 +267,38 @@ def clear_blocked_tag(state, service):
     entry["last_error"] = ""
     entry["last_result"] = "unblocked"
     entry["last_attempt"] = utc_now()
+
+
+def clear_infra_failure():
+    """Clear the failed tag recorded by deploy/converge.sh."""
+    path = infra_state_path()
+    if not path.is_file():
+        return
+
+    updates = {
+        "FAILED_TAG": "",
+        "FAILED_AT": "",
+        "LAST_RESULT": "unblocked",
+    }
+    seen = set()
+    lines = []
+
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        key = raw.split("=", 1)[0] if "=" in raw else ""
+        if key in updates:
+            lines.append(f"{key}={updates[key]}")
+            seen.add(key)
+        else:
+            lines.append(raw)
+
+    for key, value in updates.items():
+        if key not in seen:
+            lines.append(f"{key}={value}")
+
+    temp = path.with_suffix(".tmp")
+    temp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(temp, 0o600)
+    os.replace(temp, path)
 
 
 def note_poll_error(state, service, message):
@@ -361,7 +412,7 @@ def verify_meal_version(config, tag, attempts=6, delay=5):
     return False, last_detail
 
 
-def run_deploy(command, timeout_seconds):
+def run_deploy(command, timeout_seconds, env=None):
     """Run a deploy command, streaming output to the cron log."""
     log("Running: " + " ".join(command))
     try:
@@ -369,6 +420,7 @@ def run_deploy(command, timeout_seconds):
             command,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
+            env=env,
         )
     except OSError as error:
         log(f"Could not start deploy command: {error}")
@@ -385,9 +437,11 @@ def run_deploy(command, timeout_seconds):
             os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
+        # Allow a timed-out converge to finish its automatic rollback.
         try:
-            process.wait(timeout=15)
+            process.wait(timeout=300)
         except subprocess.TimeoutExpired:
+            log("Deploy did not stop after 5 minutes; sending SIGKILL.")
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -566,6 +620,128 @@ def deploy_meal(config, state):
     return True
 
 
+def deploy_infra(config, state):
+    """Converge the host to a newer infrastructure release.
+
+    Returns True on a successful converge, False on a failed converge, and None
+    when there was nothing to do. The converge script owns its own success and
+    failure notifications, so this function only records the result.
+    """
+    if not enabled(config, "infra_enabled"):
+        return None
+
+    entry = service_state(state, "infra")
+    state_path = infra_state_path()
+    deployed = read_infra_value("DEPLOYED_TAG")
+    failed_tag = read_infra_value("FAILED_TAG")
+
+    if not deployed:
+        note_poll_error(
+            state,
+            "infra",
+            (
+                "Infrastructure: deployed tag not found in "
+                f"{state_path}; run ./deploy/converge.sh <tag> once to record it."
+            ),
+        )
+        return None
+
+    try:
+        tags = remote_tags(
+            str(config["infra_repo_url"]),
+            str(config["infra_tag_pattern"]),
+        )
+    except RuntimeError as error:
+        note_poll_error(
+            state,
+            "infra",
+            f"Infrastructure: could not list release tags: {error}",
+        )
+        return None
+
+    if not tags:
+        note_poll_error(
+            state,
+            "infra",
+            "Infrastructure: no matching release tags found.",
+        )
+        return None
+
+    clear_poll_error(state, "infra")
+
+    latest = tags[0]
+    latest_key = version_key(latest)
+    deployed_key = version_key(deployed)
+
+    if latest_key is None or deployed_key is None:
+        note_poll_error(
+            state,
+            "infra",
+            f"Infrastructure: could not compare versions {deployed!r} -> {latest!r}.",
+        )
+        return None
+
+    if latest_key <= deployed_key:
+        return None
+
+    if blocked_tag(state, "infra") == latest or failed_tag == latest:
+        return None
+
+    reason = deferral_reason()
+    if reason:
+        set_deferred(
+            state,
+            "infra",
+            f"Infrastructure: waiting to converge {latest}; {reason}.",
+        )
+        return None
+    set_deferred(state, "infra", "")
+
+    try:
+        timeout_seconds = deploy_timeout_seconds(config)
+    except ValueError as error:
+        note_poll_error(state, "infra", f"Infrastructure: {error}")
+        return None
+
+    if not INFRA_CONVERGE.is_file() or not os.access(INFRA_CONVERGE, os.X_OK):
+        error = f"Infrastructure converge helper is missing or not executable: {INFRA_CONVERGE}"
+        log(error)
+        set_blocked_tag(state, "infra", latest, error)
+        save_state(state)
+        return False
+
+    log(f"Infrastructure: converging {deployed} -> {latest}.")
+
+    environment = os.environ.copy()
+    environment["HOMELAB_DEPLOY_LOCK_HELD"] = "1"
+
+    returncode = run_deploy(
+        [str(INFRA_CONVERGE), latest, "--yes"],
+        timeout_seconds,
+        env=environment,
+    )
+
+    if returncode != 0:
+        error = f"Infrastructure converge to {latest} failed with exit code {returncode}."
+        log(error)
+        set_blocked_tag(state, "infra", latest, error)
+        save_state(state)
+        return False
+
+    entry["blocked_tag"] = ""
+    entry["last_tag"] = latest
+    entry["last_attempt"] = utc_now()
+    entry["last_result"] = "success"
+    entry["last_error"] = ""
+    entry["last_poll_error"] = ""
+    entry["last_deferred"] = ""
+    save_state(state)
+
+    deployed_now = read_infra_value("DEPLOYED_TAG") or latest
+    log(f"Infrastructure: converged to {deployed_now} successfully.")
+    return True
+
+
 def acquire_lock():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     handle = LOCK_FILE.open("w", encoding="utf-8")
@@ -598,7 +774,10 @@ def poll(config):
     failures = 0
     try:
         try:
-            if deploy_meal(config, state) is False:
+            infra_result = deploy_infra(config, state)
+            if infra_result is False:
+                failures += 1
+            elif deploy_meal(config, state) is False:
                 failures += 1
         except Exception as error:  # noqa: BLE001 - cron must log, not traceback
             log(f"Unexpected release deploy error: {error}")
@@ -653,10 +832,49 @@ def print_plan(config):
             print("    status:   UNKNOWN")
 
     print()
-    if enabled(config, "infra_enabled"):
-        print("  Infrastructure: configured but not implemented in this change")
-    else:
+    if not enabled(config, "infra_enabled"):
         print("  Infrastructure: disabled")
+        return
+
+    state = load_state()
+    deployed = read_infra_value("DEPLOYED_TAG")
+    failed = read_infra_value("FAILED_TAG")
+
+    print("  Infrastructure")
+    print(f"    repo:     {config['infra_repo_url']}")
+    print(f"    deployed: {deployed or 'unknown'}")
+    if failed:
+        print(f"    failed:   {failed}")
+    try:
+        tags = remote_tags(
+            str(config["infra_repo_url"]),
+            str(config["infra_tag_pattern"]),
+        )
+        latest = tags[0] if tags else ""
+    except RuntimeError as error:
+        print(f"    latest:   ERROR ({error})")
+        print("    status:   UNKNOWN")
+        return
+
+    if latest and deployed:
+        print(f"    latest:   {latest}")
+        if blocked_tag(state, "infra") == latest or failed == latest:
+            print("    status:   BLOCKED (clear with --clear-block infra)")
+        elif version_key(latest) > version_key(deployed):
+            reason = deferral_reason()
+            if reason:
+                print(f"    status:   WAITING ({reason})")
+            else:
+                print("    status:   READY")
+        else:
+            print("    status:   UP TO DATE")
+    elif not deployed:
+        print("    status:   UNKNOWN (missing deployed state; run ./deploy/converge.sh <tag>)")
+    elif latest:
+        print("    status:   UNKNOWN")
+    else:
+        print("    latest:   none")
+        print("    status:   UNKNOWN (no matching release tags)")
 
 
 def check(config):
@@ -737,8 +955,26 @@ def check(config):
     else:
         ok("notifications are disabled")
 
-    if enabled(config, "infra_enabled"):
-        fail("infra_enabled=1 is not supported yet; set it to 0")
+    if not enabled(config, "infra_enabled"):
+        ok("Infrastructure deploys are disabled")
+    else:
+        for label, path in (
+            ("infrastructure converge script", INFRA_CONVERGE),
+            ("release deploy installer", INSTALL_SCRIPT),
+        ):
+            if path.is_file() and os.access(path, os.X_OK):
+                ok(f"{label} is executable")
+            elif path.is_file():
+                fail(f"{label} is not executable: {path}")
+            else:
+                fail(f"{label} not found: {path}")
+
+        infra_state = infra_state_path()
+        if not infra_state.is_file():
+            print(
+                f"  note infrastructure state not found ({infra_state}); "
+                "automatic deploys will skip until ./deploy/converge.sh records it."
+            )
 
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -760,10 +996,18 @@ def check(config):
 
 def print_status():
     state = load_state()
-    print(f"State file: {STATE_FILE}")
-    print(f"Paused:     {'yes' if PAUSE_FILE.exists() else 'no'}")
-    print(f"Meal state: {meal_state_path()}")
+    print(f"State file:  {STATE_FILE}")
+    print(f"Infra state: {infra_state_path()}")
+    print(f"Paused:      {'yes' if PAUSE_FILE.exists() else 'no'}")
+    print(f"Meal state:  {meal_state_path()}")
     print()
+
+    infra_state = infra_state_path()
+    if infra_state.is_file():
+        print("Infrastructure state:")
+        print(infra_state.read_text(encoding="utf-8").rstrip())
+        print()
+
     if not state:
         print("No deploy state recorded.")
         return 0
@@ -775,7 +1019,8 @@ def print_status():
 def main():
     parser = argparse.ArgumentParser(
         description=(
-            "Deploy new Meal_Project release tags and record their result."
+            "Deploy new Meal_Project and infrastructure release tags and "
+            "record their result."
         )
     )
     action = parser.add_mutually_exclusive_group()
@@ -812,7 +1057,7 @@ def main():
     action.add_argument(
         "--clear-block",
         metavar="SERVICE",
-        help="Clear a failed release block (supported: meal)",
+        help="Clear a failed release block (supported: meal, infra)",
     )
     args = parser.parse_args()
 
@@ -852,6 +1097,8 @@ def main():
         state = load_state()
         clear_blocked_tag(state, service)
         save_state(state)
+        if service == "infra":
+            clear_infra_failure()
         print(f"Cleared the blocked release for {service}.")
         return 0
 
