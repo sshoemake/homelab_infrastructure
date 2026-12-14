@@ -46,6 +46,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes shellcheck
 
+      - name: Install Ansible
+        run: |
+          python3 -m pip install --user --upgrade pip
+          python3 -m pip install --user -r ansible/requirements.txt
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.local/bin/ansible-galaxy" collection install \
+            --no-cache -r ansible/collections/requirements.yml
+
       - name: Run repository checks
         run: ./scripts/check.sh
 

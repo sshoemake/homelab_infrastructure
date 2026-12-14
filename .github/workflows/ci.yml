@@ -34,7 +34,7 @@ jobs:
           python3 -m pip install --user -r ansible/requirements.txt
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
           "${HOME}/.local/bin/ansible-galaxy" collection install \
-            -r ansible/collections/requirements.yml
+            --no-cache -r ansible/collections/requirements.yml
 
       - name: Run repository checks
         run: ./scripts/check.sh
