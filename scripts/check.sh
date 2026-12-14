@@ -429,7 +429,7 @@ check_deploy_preflight() {
 
 check_ansible_syntax() {
     local out playbook failed=0
-    local -a playbooks=(site.yml update-os.yml)
+    local -a playbooks=(site.yml update-os.yml bootstrap.yml)
 
     section "Ansible syntax"
     if [[ ! -d ansible ]]; then
@@ -439,7 +439,7 @@ check_ansible_syntax() {
 
     if [[ "${STAGED}" == "1" ]] \
         && [[ -z "$(git diff --cached --name-only --diff-filter=ACMR -- \
-            'ansible/*.yml' 'ansible/**/*.yml')" ]]; then
+            'ansible/*.yml' 'ansible/**/*.yml' 'ansible/legacy/*.yml')" ]]; then
         skip "no staged Ansible playbooks"
         return 0
     fi
@@ -449,6 +449,8 @@ check_ansible_syntax() {
         return 0
     fi
 
+    # Legacy playbooks require optional collections and are not scheduled.
+    # Check them only when present and collections are installed.
     local collections=""
     if command -v ansible-galaxy >/dev/null 2>&1; then
         collections="$(ansible-galaxy collection list 2>/dev/null || true)"
@@ -456,16 +458,18 @@ check_ansible_syntax() {
 
     if [[ "${collections}" == *devsec.hardening* \
         && "${collections}" == *community.docker* ]]; then
-        playbooks+=(
-            hardening-os-ssh.yml
-            install-docker.yml
-            install-docker-v2.yml
-            install-portainer.yml
-            install_apache.yml
-            remove_apache.yml
-        )
+        for playbook in \
+            legacy/hardening-os-ssh.yml \
+            legacy/install-docker.yml \
+            legacy/install-docker-v2.yml \
+            legacy/install-portainer.yml \
+            legacy/install_apache.yml \
+            legacy/remove_apache.yml
+        do
+            [[ -f "ansible/${playbook}" ]] && playbooks+=("${playbook}")
+        done
     else
-        skip "legacy collections not installed; checking scheduled plays only"
+        note "legacy collections not installed; skipping ansible/legacy playbooks"
     fi
 
     for playbook in "${playbooks[@]}"; do
