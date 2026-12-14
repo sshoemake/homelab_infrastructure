@@ -445,7 +445,7 @@ check_ansible_syntax() {
     fi
 
     if ! command -v ansible-playbook >/dev/null 2>&1; then
-        warn "ansible-playbook is not installed; skipping playbook syntax checks"
+        skip "ansible-playbook is not installed"
         return 0
     fi
 
