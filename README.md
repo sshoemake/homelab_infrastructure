@@ -6,8 +6,8 @@ Configuration, deployment helpers, and operational automation for the home lab.
 
 | Host | Role |
 |---|---|
-| Odroid M2 | Primary Docker host for Traefik, Portainer, Home Assistant, and application services; runs scheduled automation and backups |
-| Odroid N2 | Application hosting and supporting services |
+| Odroid M2 | Primary Docker host for Traefik, Portainer, Home Assistant, and application services; runs scheduled automation, backups, and the Ansible controller |
+| ThinkCentre (`thinkc`) | Application hosting and supporting services |
 | Odroid C5 | Supporting Linux host and remote backup destination |
 
 ## Services and automation
@@ -23,7 +23,8 @@ Configuration, deployment helpers, and operational automation for the home lab.
 | Notifications | Email notifications for scheduled backup results | [Notifications README](notifications/README.md) |
 | Auto-updates | Applies eligible Traefik, Portainer, and Home Assistant updates within configurable levels after the daily check; everything else stays manual | [Auto-update README](auto-update/README.md) |
 | Release deploys | Polls for new Meal_Project and infrastructure release tags every two minutes and deploys them through the verified release and converge helpers | [Release Deploy README](deploy/README.md) |
-| Cron | M2 schedules for DDNS, the weekly backup cycle, the daily monitoring/update cycle, and release deploys | [Cron README](cron/README.md) |
+| OS updates | Ansible controller on the M2 applies weekly package upgrades to the fleet, one host at a time, with the M2 last and verified after any reboot | [Ansible README](ansible/README.md) |
+| Cron | M2 schedules for DDNS, the weekly backup cycle, the daily monitoring/update cycle, release deploys, and weekly OS updates | [Cron README](cron/README.md) |
 
 ## Home Assistant
 
@@ -42,6 +43,7 @@ The existing Home Assistant configuration remains outside the repository. Remote
 ## Repository layout
 
 - `auto-update/` — version-bounded automatic update orchestrator and its policy configuration
+- `ansible/` — Ansible controller setup, inventory, weekly OS update playbook, and legacy opt-in plays
 - `backups/` — PostgreSQL backup and restore scripts, remote encrypted sync, and weekly backup orchestration
 - `cloudflare/` — Dynamic DNS script, runtime setup, and log rotation configuration
 - `cron/` — M2 crontab configuration

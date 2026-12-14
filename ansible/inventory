@@ -1,0 +1,18 @@
+# Homelab Ansible inventory
+#
+# The M2 is the controller and is updated last. It uses a local connection so
+# it is never forced back through SSH to itself.
+#
+# The remote hosts resolve through mDNS from the M2, which the existing backup
+# scripts also rely on. Replace these with DHCP reservations later if desired.
+
+[control]
+odroidm2 ansible_connection=local ansible_python_interpreter=/usr/bin/python3
+
+[remotes]
+odroidc5.local ansible_python_interpreter=/usr/bin/python3
+thinkc.local   ansible_python_interpreter=/usr/bin/python3
+
+[all:children]
+control
+remotes

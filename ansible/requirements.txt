@@ -1,0 +1,6 @@
+# Ansible controller runtime for the weekly OS update playbook.
+#
+# The range is intentionally bounded to the versions validated by the CI job
+# and the M2. setup.sh prints the resolved version; pin it exactly here once
+# the fleet has been running for a while.
+ansible-core>=2.19,<2.23

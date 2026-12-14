@@ -1,0 +1,190 @@
+---
+# Weekly OS updates for the homelab fleet.
+#
+# Remote hosts are updated one at a time and rebooted immediately when the
+# distribution asks for it. The control host (the M2) is updated last and
+# schedules a detached reboot so this playbook can finish, release its lock,
+# and send a notification. ansible/post-reboot.sh verifies the host after it
+# comes back.
+#
+# Overridable variables:
+#   os_update_upgrade          apt upgrade mode (default: safe)
+#   os_update_reboot_enabled   reboot when /var/run/reboot-required exists (default: true)
+#   os_update_reboot_timeout   remote reboot timeout in seconds (default: 300)
+#   os_update_reboot_marker    control-host marker path
+
+- name: Update remote hosts
+  hosts: remotes
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  max_fail_percentage: 0
+
+  vars:
+    os_update_upgrade_mode: "{{ os_update_upgrade | default('safe') }}"
+    os_update_reboot_allowed: "{{ os_update_reboot_enabled | default(true) | bool }}"
+    os_update_reboot_wait: "{{ os_update_reboot_timeout | default(300) | int }}"
+
+  tasks:
+    - name: Refresh the apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Apply available package upgrades
+      ansible.builtin.apt:
+        upgrade: "{{ os_update_upgrade_mode }}"
+        autoremove: false
+        autoclean: false
+        force_apt_get: true
+        dpkg_options: force-confdef,force-confold
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+        APT_LISTCHANGES_FRONTEND: none
+        NEEDRESTART_MODE: l
+
+    - name: Check whether a reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: os_update_reboot_required
+
+    - name: Read the packages that require a reboot
+      ansible.builtin.command:
+        cmd: cat /var/run/reboot-required.pkgs
+      register: os_update_reboot_packages
+      changed_when: false
+      failed_when: false
+      when: os_update_reboot_required.stat.exists
+
+    - name: Report the reboot status
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}
+          {{ 'requires a reboot' if os_update_reboot_required.stat.exists
+             else 'does not require a reboot' }}.
+
+    - name: Show the packages that require a reboot
+      ansible.builtin.debug:
+        var: os_update_reboot_packages.stdout_lines
+      when: os_update_reboot_required.stat.exists
+
+    - name: Reboot the host when required
+      ansible.builtin.reboot:
+        msg: Rebooting after OS updates
+        reboot_timeout: "{{ os_update_reboot_wait }}"
+        connect_timeout: 10
+        post_reboot_delay: 15
+      when:
+        - os_update_reboot_required.stat.exists
+        - os_update_reboot_allowed
+        - not ansible_check_mode
+
+- name: Update the control host
+  hosts: control
+  become: true
+
+  vars:
+    os_update_upgrade_mode: "{{ os_update_upgrade | default('safe') }}"
+    os_update_reboot_allowed: "{{ os_update_reboot_enabled | default(true) | bool }}"
+    os_update_reboot_marker_path: >-
+      {{ os_update_reboot_marker
+         | default('/home/odroid/.local/state/homelab/ansible/reboot_pending') }}
+    os_update_reboot_status_path: >-
+      {{ os_update_reboot_marker_path | dirname }}/reboot_required
+
+  tasks:
+    - name: Refresh the apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Apply available package upgrades
+      ansible.builtin.apt:
+        upgrade: "{{ os_update_upgrade_mode }}"
+        autoremove: false
+        autoclean: false
+        force_apt_get: true
+        dpkg_options: force-confdef,force-confold
+      environment:
+        DEBIAN_FRONTEND: noninteractive
+        APT_LISTCHANGES_FRONTEND: none
+        NEEDRESTART_MODE: l
+
+    - name: Check whether a reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: os_update_reboot_required
+
+    - name: Remove a stale reboot marker
+      ansible.builtin.file:
+        path: "{{ os_update_reboot_marker_path }}"
+        state: absent
+      become: false
+      when: not ansible_check_mode
+
+    - name: Remove a stale reboot-required marker
+      ansible.builtin.file:
+        path: "{{ os_update_reboot_status_path }}"
+        state: absent
+      become: false
+      when: not ansible_check_mode
+
+    - name: Ensure the reboot marker directory exists
+      ansible.builtin.file:
+        path: "{{ os_update_reboot_marker_path | dirname }}"
+        state: directory
+        mode: "0700"
+      become: false
+      when:
+        - os_update_reboot_required.stat.exists
+        - not ansible_check_mode
+
+    - name: Record that a reboot is required but automatic reboot is disabled
+      ansible.builtin.copy:
+        dest: "{{ os_update_reboot_status_path }}"
+        content: >-
+          {{ inventory_hostname }} requires a reboot after OS updates at
+          {{ ansible_date_time.iso8601 }}, but automatic reboot is disabled.
+        mode: "0600"
+      become: false
+      when:
+        - os_update_reboot_required.stat.exists
+        - not os_update_reboot_allowed
+        - not ansible_check_mode
+
+    - name: Record the pending reboot
+      ansible.builtin.copy:
+        dest: "{{ os_update_reboot_marker_path }}"
+        content: >-
+          {{ inventory_hostname }} scheduled a reboot after OS updates at
+          {{ ansible_date_time.iso8601 }}.
+        mode: "0600"
+      become: false
+      when:
+        - os_update_reboot_required.stat.exists
+        - os_update_reboot_allowed
+        - not ansible_check_mode
+
+    - name: Schedule a detached reboot
+      ansible.builtin.command:
+        argv:
+          - /sbin/shutdown
+          - -r
+          - "+2"
+          - Scheduled reboot after OS updates
+      when:
+        - os_update_reboot_required.stat.exists
+        - os_update_reboot_allowed
+        - not ansible_check_mode
+
+    - name: Report the control host reboot status
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'A reboot is scheduled in 2 minutes.'
+             if (os_update_reboot_required.stat.exists
+                 and os_update_reboot_allowed
+                 and not ansible_check_mode)
+             else 'A reboot is required, but automatic reboot is disabled or
+                   this is a check run.'
+             if os_update_reboot_required.stat.exists
+             else 'No reboot is required.' }}

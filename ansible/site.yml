@@ -1,0 +1,8 @@
+---
+# Default entry point for the supported fleet operations.
+#
+# This intentionally runs only the OS update playbook. The legacy Docker,
+# Portainer, Apache, and hardening plays are opt-in and are not scheduled.
+# Running this playbook is the same as running update-os.yml.
+
+- import_playbook: update-os.yml
