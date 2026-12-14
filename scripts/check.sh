@@ -69,6 +69,7 @@ Checks:
   - each deploy script's --check mode (repo paths; --host adds local .env)
   - the auto-update orchestrator's --check mode
   - the release deploy poller's --check mode
+  - ansible-playbook --syntax-check on the playbooks when Ansible is installed
 
 ShellCheck is optional locally. Install it with `brew install shellcheck` or
 `apt install shellcheck`; use --strict to make a missing tool or any warning
@@ -426,6 +427,71 @@ check_deploy_preflight() {
     fi
 }
 
+check_ansible_syntax() {
+    local out playbook failed=0
+    local -a playbooks=(site.yml update-os.yml)
+
+    section "Ansible syntax"
+    if [[ ! -d ansible ]]; then
+        skip "no ansible directory"
+        return 0
+    fi
+
+    if [[ "${STAGED}" == "1" ]] \
+        && [[ -z "$(git diff --cached --name-only --diff-filter=ACMR -- \
+            'ansible/*.yml' 'ansible/**/*.yml')" ]]; then
+        skip "no staged Ansible playbooks"
+        return 0
+    fi
+
+    if ! command -v ansible-playbook >/dev/null 2>&1; then
+        warn "ansible-playbook is not installed; skipping playbook syntax checks"
+        return 0
+    fi
+
+    local collections=""
+    if command -v ansible-galaxy >/dev/null 2>&1; then
+        collections="$(ansible-galaxy collection list 2>/dev/null || true)"
+    fi
+
+    if [[ "${collections}" == *devsec.hardening* \
+        && "${collections}" == *community.docker* ]]; then
+        playbooks+=(
+            hardening-os-ssh.yml
+            install-docker.yml
+            install-docker-v2.yml
+            install-portainer.yml
+            install_apache.yml
+            remove_apache.yml
+        )
+    else
+        skip "legacy collections not installed; checking scheduled plays only"
+    fi
+
+    for playbook in "${playbooks[@]}"; do
+        if [[ ! -f "ansible/${playbook}" ]]; then
+            fail "missing ansible/${playbook}"
+            failed=$((failed + 1))
+            continue
+        fi
+
+        if out="$(cd ansible && ANSIBLE_CONFIG=ansible.cfg \
+            ansible-playbook --syntax-check "${playbook}" 2>&1)"; then
+            if [[ "${VERBOSE}" == "1" ]]; then
+                ok "ansible/${playbook}"
+            fi
+        else
+            fail "ansible-playbook --syntax-check ${playbook}"
+            failed=$((failed + 1))
+            printf '%s\n' "${out}" >&2
+        fi
+    done
+
+    if [[ "${failed}" -eq 0 ]]; then
+        ok "${#playbooks[@]} playbook(s)"
+    fi
+}
+
 check_bash_syntax
 check_shellcheck
 check_python_syntax
@@ -435,6 +501,7 @@ check_env_hygiene
 check_preflight
 check_auto_update_preflight
 check_deploy_preflight
+check_ansible_syntax
 
 printf '\n'
 if [[ "${FAILURES}" -eq 0 && "${STRICT}" == "1" && "${WARNINGS}" -gt 0 ]]; then

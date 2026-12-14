@@ -14,6 +14,8 @@ cron/odroidm2.crontab
 | Weekly infrastructure backup | Sunday 11:00 PM Arizona time (Monday 06:00 UTC) | `backups/run_weekly_backup.sh` |
 | Daily monitoring and automatic updates | 10:00 PM Arizona time (05:00 UTC) | `updates/daily_cycle.sh` |
 | Release-driven deployments | Every 2 minutes | `deploy/poll.sh` via `~/.local/bin/homelab-deploy-poll` |
+| Weekly OS updates | Sunday 1:00 AM Arizona time (08:00 UTC) | `ansible/run.sh apply` |
+| Post-reboot verification | At boot, only after a scheduled OS-update reboot | `ansible/post-reboot.sh` |
 
 The daily cycle first sends the read-only monitoring email, then applies eligible
 Traefik, Portainer, and Home Assistant updates within their configured levels.
@@ -30,6 +32,15 @@ new infrastructure release appears, it runs `deploy/converge.sh` to check out
 the tag, validate the host, and reconcile only the changed stacks. The poller
 exits quietly when there is nothing to do, and records a failed release so it
 cannot retry in a loop. See [Release Deploys](../deploy/README.md).
+
+The weekly OS update job is separate from release deploys. It runs
+`ansible/run.sh apply`, updates the remote hosts one at a time, updates the M2
+last, and holds the deploy lock for the whole run so a release deploy or
+container auto-update cannot overlap it. If the M2 needs a reboot, the runner
+pauses release deploys and lets the scheduled reboot happen. The `@reboot`
+entry then runs `ansible/post-reboot.sh`, which waits for Docker, checks the
+services, sends a notification, and clears the pause only when the host is
+healthy. See [Ansible Fleet Automation](../ansible/README.md).
 
 Cron calls the stable wrapper `~/.local/bin/homelab-deploy-poll` rather than the
 repository path. The wrapper uses the repository poller when it parses and passes
@@ -102,6 +113,16 @@ Release deploy logs and state:
 ~/.local/state/homelab/deploy_cron.log
 ~/.local/state/homelab/deploy_state.json
 ~/.local/state/homelab/infra_deploy.state
+```
+
+Weekly OS update logs:
+
+```text
+~/.local/state/homelab/ansible_cron.log
+~/.local/state/homelab/ansible_post_reboot.log
+~/.local/state/homelab/ansible/<timestamp>_<check|apply>.log
+~/.local/state/homelab/ansible/post_reboot_<timestamp>.log
+~/.local/state/homelab/ansible/post_reboot_health_<timestamp>.log
 ```
 
 See [Infrastructure Backup Overview](../backups/README.md) for backup stages, destinations, and verification.

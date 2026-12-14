@@ -1,0 +1,9 @@
+---
+# Collections used by the opt-in legacy plays and the hardening play. The
+# weekly OS update play uses only ansible.builtin modules, but setup.sh
+# installs these so the whole ansible/ tree can be syntax-checked.
+collections:
+  - name: devsec.hardening
+    version: "10.5.0"
+  - name: community.docker
+    version: "5.4.2"

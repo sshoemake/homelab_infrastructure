@@ -22,3 +22,13 @@
 # exits quietly when there is nothing to deploy and records failures for
 # manual review.
 */2 * * * * /home/odroid/.local/bin/homelab-deploy-poll >> /home/odroid/.local/state/homelab/deploy_cron.log 2>&1
+
+# Weekly OS updates across the fleet
+# Sunday 1:00 AM Arizona time (08:00 UTC). Remote hosts are updated first, one
+# at a time; the M2 is updated last and schedules its own reboot. The runner
+# holds the deploy lock, so release deploys and container auto-updates wait.
+0 8 * * 0 /home/odroid/homelab_infrastructure/ansible/run.sh apply >> /home/odroid/.local/state/homelab/ansible_cron.log 2>&1
+
+# Verify the M2 after a scheduled OS-update reboot. Does nothing unless the
+# weekly run left a reboot marker behind.
+@reboot /home/odroid/homelab_infrastructure/ansible/post-reboot.sh >> /home/odroid/.local/state/homelab/ansible_post_reboot.log 2>&1
