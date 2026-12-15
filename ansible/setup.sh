@@ -19,12 +19,18 @@ readonly PYTHON="${PYTHON:-python3}"
 readonly PLAYBOOKS=(
     site.yml
     update-os.yml
-    install-docker.yml
-    install-docker-v2.yml
-    install-portainer.yml
-    install_apache.yml
-    remove_apache.yml
-    hardening-os-ssh.yml
+    bootstrap.yml
+)
+
+# Legacy playbooks are opt-in and require extra collections. Validate them when
+# present but do not make them part of the default controller setup.
+readonly LEGACY_PLAYBOOKS=(
+    legacy/hardening-os-ssh.yml
+    legacy/install-docker.yml
+    legacy/install-docker-v2.yml
+    legacy/install-portainer.yml
+    legacy/install_apache.yml
+    legacy/remove_apache.yml
 )
 
 log() {
@@ -74,6 +80,19 @@ cd "${SCRIPT_DIR}" || die "Could not enter ${SCRIPT_DIR}"
 if ! ANSIBLE_CONFIG="${SCRIPT_DIR}/ansible.cfg" \
     "${VENV}/bin/ansible-playbook" --syntax-check "${PLAYBOOKS[@]}"; then
     die "Playbook syntax validation failed."
+fi
+
+legacy_present=()
+for playbook in "${LEGACY_PLAYBOOKS[@]}"; do
+    [[ -f "${SCRIPT_DIR}/${playbook}" ]] && legacy_present+=("${playbook}")
+done
+
+if ((${#legacy_present[@]} > 0)); then
+    log "Validating legacy playbook syntax (best effort)."
+    if ! ANSIBLE_CONFIG="${SCRIPT_DIR}/ansible.cfg" \
+        "${VENV}/bin/ansible-playbook" --syntax-check "${legacy_present[@]}"; then
+        die "Legacy playbook syntax validation failed."
+    fi
 fi
 
 log "Inventory:"

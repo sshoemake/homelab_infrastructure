@@ -1,12 +1,17 @@
 # Ansible Fleet Automation
 
-Ansible manages the Linux hosts in the homelab. The controller runs on the M2
-from a pinned Python virtual environment, and the current scheduled job applies
-OS updates across the fleet once a week.
+Ansible manages Linux hosts in the homelab. There are two supported entry
+points:
 
-This directory replaces the standalone `ansible_automation` repository. The
-legacy Docker, Portainer, Apache, and hardening plays are kept here and remain
-opt-in, but only the OS update play is scheduled.
+- **New/clean machine (local bootstrap):** clone this repo on the target host
+  and run `./scripts/bootstrap.sh` to install Docker and deploy Portainer.
+  See [../SETUP.md](../SETUP.md).
+- **Existing fleet controller (M2):** a pinned venv on the M2 runs the scheduled
+  OS update play across the fleet once a week.
+
+Legacy Docker/Portainer/Apache/hardening playbooks have been moved to
+`ansible/legacy/` and are opt-in only (not scheduled). The only scheduled
+Ansible path is `update-os.yml`.
 
 ## What runs weekly
 
@@ -34,16 +39,11 @@ ansible/
   setup.sh                    Create the venv and validate the playbooks
   run.sh                      Lock, run, log, and notify
   post-reboot.sh              @reboot health check for a scheduled M2 reboot
-  update-os.yml               Weekly OS updates
+  update-os.yml               Weekly OS updates (scheduled)
   site.yml                    Safe default entry point (imports update-os.yml)
-  install-docker.yml          Legacy, opt-in
-  install-docker-v2.yml       Legacy, opt-in
-  install-portainer.yml       Legacy, opt-in
-  install_apache.yml          Legacy, opt-in
-  remove_apache.yml           Legacy, opt-in
-  hardening-os-ssh.yml        Legacy, opt-in
-  roles/                      Legacy roles
-  files/                      Legacy files
+  bootstrap.yml               Local bootstrap playbook (Docker + Portainer)
+  legacy/                     Opt-in legacy playbooks/roles (not scheduled)
+  files/                      Static files
 ```
 
 ## Controller setup

@@ -1,0 +1,295 @@
+---
+# Local bootstrap for a clean Linux host.
+#
+# This is the "new machine" inlet: run from a cloned repo on the target host.
+# It installs a baseline Docker runtime and deploys Portainer using the
+# repository's pinned Compose configuration.
+#
+# Usage (via wrapper):
+#   ./scripts/bootstrap.sh --profile portainer
+#
+# Direct usage:
+#   ansible-playbook -i localhost, --connection local -K ansible/bootstrap.yml
+#
+# Variables:
+#   homelab_user            User to grant docker access (default: current user)
+#   homelab_repo_root       Repository root (default: playbook's repo root)
+#   portainer_env_file      Path to portainer compose .env
+#   portainer_deploy_script Path to portainer deploy script
+
+- name: Bootstrap a homelab host (Portainer)
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+
+  vars:
+    homelab_user: "{{ ansible_user_id | default(lookup('env', 'USER')) }}"
+    homelab_repo_root: "{{ playbook_dir }}/.."
+    portainer_dir: "{{ homelab_repo_root }}/portainer/compose"
+    portainer_env_file: "{{ portainer_dir }}/.env"
+    portainer_env_example: "{{ portainer_dir }}/.env.example"
+    portainer_deploy_script: "{{ homelab_repo_root }}/portainer/deploy.sh"
+    docker_apt_arch_map:
+      x86_64: amd64
+      aarch64: arm64
+      armv7l: armhf
+    docker_apt_arch: "{{ docker_apt_arch_map.get(ansible_facts['architecture'], ansible_facts['architecture']) }}"
+    docker_distro: "{{ (ansible_facts['distribution'] | lower) if (ansible_facts['distribution'] | lower) in ['ubuntu', 'debian'] else '' }}"
+    docker_repo_base: "https://download.docker.com/linux/{{ docker_distro }}"
+    docker_supported_ubuntu_releases:
+      - focal
+      - jammy
+      - noble
+    docker_supported_debian_releases:
+      - bullseye
+      - bookworm
+      - trixie
+    docker_release: >-
+      {{ ansible_facts['distribution_release']
+         if (docker_distro == 'ubuntu' and ansible_facts['distribution_release'] in docker_supported_ubuntu_releases)
+         or (docker_distro == 'debian' and ansible_facts['distribution_release'] in docker_supported_debian_releases)
+         else ('jammy' if docker_distro == 'ubuntu' else 'bookworm') }}
+
+  pre_tasks:
+    - name: Confirm this host uses apt
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.pkg_mgr == "apt"
+        fail_msg: >-
+          This bootstrap currently supports Debian/Ubuntu (apt-based) hosts only.
+          Detected package manager: {{ ansible_facts.pkg_mgr | default('unknown') }}.
+
+    - name: Confirm a supported CPU architecture for Docker packages
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['architecture'] in docker_apt_arch_map
+        fail_msg: >-
+          Unsupported architecture for Docker bootstrap: {{ ansible_facts['architecture'] }}.
+          Supported: {{ docker_apt_arch_map.keys() | list }}.
+
+  tasks:
+    - name: Install base packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - git
+          - gnupg
+          - jq
+          - lsb-release
+          - python3
+          - python3-apt
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      tags: [base]
+
+    - name: Ensure Docker apt keyrings directory exists
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+      tags: [docker]
+
+    - name: Confirm supported Docker distribution
+      ansible.builtin.assert:
+        that:
+          - docker_distro in ['ubuntu', 'debian']
+        fail_msg: >-
+          Unsupported distribution for Docker bootstrap: {{ ansible_facts['distribution'] | default('unknown') }}.
+          Supported: Ubuntu, Debian.
+      tags: [docker]
+
+    - name: Install Docker GPG key (dearmored)
+      ansible.builtin.shell: |
+        set -euo pipefail
+        curl -fsSL {{ docker_repo_base }}/gpg \
+          | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+        chmod a+r /etc/apt/keyrings/docker.gpg
+      args:
+        executable: /bin/bash
+        creates: /etc/apt/keyrings/docker.gpg
+      tags: [docker]
+
+    - name: Add Docker apt repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [arch={{ docker_apt_arch }}
+          signed-by=/etc/apt/keyrings/docker.gpg]
+          {{ docker_repo_base }}
+          {{ docker_release }} stable
+        filename: docker
+        state: present
+      tags: [docker]
+
+    - name: Install Docker Engine and Compose plugin
+      ansible.builtin.apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+          - iptables
+        state: present
+        update_cache: true
+      tags: [docker]
+
+    - name: Prefer iptables-legacy on Odroid/aml kernel images
+      ansible.builtin.command:
+        argv: ["update-alternatives", "--set", "{{ item }}", "/usr/sbin/{{ item }}-legacy"]
+      loop:
+        - iptables
+        - ip6tables
+      when:
+        - ansible_facts['kernel'] is search('amlogic|odroid')
+      changed_when: false
+      failed_when: false
+      tags: [docker]
+
+    - name: Load Docker kernel modules
+      ansible.builtin.command:
+        argv: ["modprobe", "{{ item }}"]
+      loop:
+        - overlay
+        - br_netfilter
+        - nf_nat
+        - xt_nat
+        - xt_addrtype
+        - xt_conntrack
+        - xt_MASQUERADE
+        - iptable_nat
+        - iptable_filter
+      changed_when: false
+      failed_when: false
+      tags: [docker]
+
+    - name: Persist Docker kernel modules
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/homelab-docker.conf
+        mode: "0644"
+        content: |
+          overlay
+          br_netfilter
+          nf_nat
+          xt_nat
+          xt_addrtype
+          xt_conntrack
+          xt_MASQUERADE
+          iptable_nat
+          iptable_filter
+      tags: [docker]
+
+    - name: Ensure Docker service is enabled and running
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+      tags: [docker]
+
+    - name: Ensure the homelab user exists
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ homelab_user }}"
+      tags: [docker]
+
+    - name: Add the homelab user to the docker group
+      ansible.builtin.user:
+        name: "{{ homelab_user }}"
+        groups: docker
+        append: true
+      tags: [docker]
+
+    - name: Create Portainer .env from example if missing
+      ansible.builtin.copy:
+        src: "{{ portainer_env_example }}"
+        dest: "{{ portainer_env_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0640"
+        force: false
+      tags: [portainer]
+
+    - name: Ensure Portainer .env is readable by the homelab user
+      ansible.builtin.file:
+        path: "{{ portainer_env_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0640"
+        state: file
+      tags: [portainer]
+
+    - name: Check Portainer deploy script
+      ansible.builtin.stat:
+        path: "{{ portainer_deploy_script }}"
+      register: portainer_deploy_stat
+      tags: [portainer]
+
+    - name: Ensure Portainer data volume exists
+      ansible.builtin.command:
+        argv: ["docker", "volume", "create", "portainer_data"]
+      register: portainer_volume_create
+      changed_when: "'portainer_data' in (portainer_volume_create.stdout | default('')) and portainer_volume_create.rc == 0"
+      failed_when: portainer_volume_create.rc != 0
+      tags: [portainer]
+
+    - name: Check whether a Portainer container already exists
+      ansible.builtin.command:
+        argv: ["docker", "inspect", "portainer"]
+      register: portainer_container_exists
+      changed_when: false
+      failed_when: false
+      tags: [portainer]
+
+    - name: Deploy Portainer (fresh install)
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --project-directory
+          - "{{ portainer_dir }}"
+          - --env-file
+          - "{{ portainer_env_file }}"
+          - -f
+          - "{{ portainer_dir }}/docker-compose.yml"
+          - up
+          - -d
+          - --no-deps
+          - --force-recreate
+          - portainer
+      args:
+        chdir: "{{ homelab_repo_root }}"
+      when:
+        - portainer_deploy_stat.stat.exists and portainer_deploy_stat.stat.executable
+        - portainer_container_exists.rc != 0
+      changed_when: true
+      tags: [portainer]
+
+    - name: Reconcile Portainer using the repository deploy script
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ portainer_deploy_script }}"
+          - --reconcile
+          - --yes
+      args:
+        chdir: "{{ homelab_repo_root }}"
+      when:
+        - portainer_deploy_stat.stat.exists and portainer_deploy_stat.stat.executable
+        - portainer_container_exists.rc == 0
+      changed_when: true
+      tags: [portainer]
+
+    - name: Fail if the Portainer deploy script is missing
+      ansible.builtin.fail:
+        msg: "Portainer deploy script not found or not executable: {{ portainer_deploy_script }}"
+      when: not (portainer_deploy_stat.stat.exists and portainer_deploy_stat.stat.executable)
+      tags: [portainer]
+
+    - name: Show Portainer access information
+      ansible.builtin.debug:
+        msg:
+          - "Bootstrap complete."
+          - "Portainer should be available at: https://{{ ansible_facts['default_ipv4']['address'] | default('<this-host>') }}:9443"
+          - "If you plan to use Docker as {{ homelab_user }} without sudo, log out and back in for docker group membership to apply."
