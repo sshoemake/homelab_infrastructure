@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+config/homelab.env
 
 # Local sensitive-file backup manifest
 backups/remote/paths.conf

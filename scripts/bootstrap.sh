@@ -174,6 +174,23 @@ log "Installing Ansible in venv..."
 "${VENV}/bin/python" -m pip install --upgrade pip >/dev/null
 "${VENV}/bin/pip" install --upgrade ansible-core >/dev/null
 
+# If a canonical config exists, render per-service compatibility files first.
+# This keeps config/homelab.env as the source of truth while preserving existing
+# per-service .env locations consumed by compose/deploy scripts.
+if [[ -f "${REPO_ROOT}/config/homelab.env" ]]; then
+    log "Rendering per-service config from config/homelab.env..."
+    RENDER_ARGS=(--config "${REPO_ROOT}/config/homelab.env")
+    # Render only selected profiles to avoid creating unrelated service env files.
+    RENDER_ONLY="${PROFILE_CSV}"
+    RENDER_ARGS+=(--only "${RENDER_ONLY}")
+    if [[ "${CHECK_MODE}" == "1" ]]; then
+        RENDER_ARGS+=(--dry-run)
+    fi
+    "${REPO_ROOT}/scripts/render-homelab-env.sh" "${RENDER_ARGS[@]}"
+else
+    log "No config/homelab.env found (ok). Per-service .env.example defaults will be used where needed."
+fi
+
 export ANSIBLE_CONFIG="${REPO_ROOT}/ansible/ansible.cfg"
 export ANSIBLE_LOCAL_TEMP="${HOME}/.ansible/tmp"
 export ANSIBLE_REMOTE_TEMP="${HOME}/.ansible/tmp"
