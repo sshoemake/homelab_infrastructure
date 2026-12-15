@@ -205,8 +205,19 @@
       ansible.builtin.copy:
         src: "{{ portainer_env_example }}"
         dest: "{{ portainer_env_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
         mode: "0640"
         force: false
+      tags: [portainer]
+
+    - name: Ensure Portainer .env is readable by the homelab user
+      ansible.builtin.file:
+        path: "{{ portainer_env_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0640"
+        state: file
       tags: [portainer]
 
     - name: Check Portainer deploy script
