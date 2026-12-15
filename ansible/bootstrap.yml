@@ -131,8 +131,54 @@
           - containerd.io
           - docker-buildx-plugin
           - docker-compose-plugin
+          - iptables
         state: present
         update_cache: true
+      tags: [docker]
+
+    - name: Prefer iptables-legacy on Odroid/aml kernel images
+      ansible.builtin.command:
+        argv: ["update-alternatives", "--set", "{{ item }}", "/usr/sbin/{{ item }}-legacy"]
+      loop:
+        - iptables
+        - ip6tables
+      when:
+        - ansible_facts['kernel'] is search('amlogic|odroid')
+      changed_when: false
+      failed_when: false
+      tags: [docker]
+
+    - name: Load Docker kernel modules
+      ansible.builtin.command:
+        argv: ["modprobe", "{{ item }}"]
+      loop:
+        - overlay
+        - br_netfilter
+        - nf_nat
+        - xt_nat
+        - xt_addrtype
+        - xt_conntrack
+        - xt_MASQUERADE
+        - iptable_nat
+        - iptable_filter
+      changed_when: false
+      failed_when: false
+      tags: [docker]
+
+    - name: Persist Docker kernel modules
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/homelab-docker.conf
+        mode: "0644"
+        content: |
+          overlay
+          br_netfilter
+          nf_nat
+          xt_nat
+          xt_addrtype
+          xt_conntrack
+          xt_MASQUERADE
+          iptable_nat
+          iptable_filter
       tags: [docker]
 
     - name: Ensure Docker service is enabled and running
@@ -169,7 +215,47 @@
       register: portainer_deploy_stat
       tags: [portainer]
 
-    - name: Deploy Portainer using the repository deploy script
+    - name: Ensure Portainer data volume exists
+      ansible.builtin.command:
+        argv: ["docker", "volume", "create", "portainer_data"]
+      register: portainer_volume_create
+      changed_when: "'portainer_data' in (portainer_volume_create.stdout | default('')) and portainer_volume_create.rc == 0"
+      failed_when: portainer_volume_create.rc != 0
+      tags: [portainer]
+
+    - name: Check whether a Portainer container already exists
+      ansible.builtin.command:
+        argv: ["docker", "inspect", "portainer"]
+      register: portainer_container_exists
+      changed_when: false
+      failed_when: false
+      tags: [portainer]
+
+    - name: Deploy Portainer (fresh install)
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --project-directory
+          - "{{ portainer_dir }}"
+          - --env-file
+          - "{{ portainer_env_file }}"
+          - -f
+          - "{{ portainer_dir }}/docker-compose.yml"
+          - up
+          - -d
+          - --no-deps
+          - --force-recreate
+          - portainer
+      args:
+        chdir: "{{ homelab_repo_root }}"
+      when:
+        - portainer_deploy_stat.stat.exists and portainer_deploy_stat.stat.executable
+        - portainer_container_exists.rc != 0
+      changed_when: true
+      tags: [portainer]
+
+    - name: Reconcile Portainer using the repository deploy script
       ansible.builtin.command:
         argv:
           - bash
@@ -178,7 +264,9 @@
           - --yes
       args:
         chdir: "{{ homelab_repo_root }}"
-      when: portainer_deploy_stat.stat.exists and portainer_deploy_stat.stat.executable
+      when:
+        - portainer_deploy_stat.stat.exists and portainer_deploy_stat.stat.executable
+        - portainer_container_exists.rc == 0
       changed_when: true
       tags: [portainer]
 
