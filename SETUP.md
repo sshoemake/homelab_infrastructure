@@ -190,7 +190,8 @@ Optional cleanup (destructive where noted):
 docker volume rm portainer_data
 
 # WARNING: deletes Home Assistant configuration/history if you remove this dir.
-# rm -rf /home/<your-user>/homeassistant/config
+# The HA container can create root-owned files, so use sudo.
+# sudo rm -rf /home/<your-user>/homeassistant
 
 # Optional: remove local bootstrap-created env files
 rm -f portainer/compose/.env homeassistant/compose/.env
@@ -205,7 +206,7 @@ rm -rf ~/homelab_infrastructure
 
 Notes:
 - `docker compose down` does **not** remove the external `portainer_data` volume.
-- Home Assistant config lives outside the repo under `/home/<your-user>/homeassistant/config`; keep it unless you want a full wipe.
+- Home Assistant config lives outside the repo under `/home/<your-user>/homeassistant/` (config at `.../homeassistant/config`). Keep it unless you want a full wipe; removal may require `sudo` because container-created files can be root-owned.
 - Docker packages, Python packages, and docker group membership are intentionally left in place.
 
 ## Next steps (beyond Portainer)
