@@ -4,8 +4,8 @@ Ansible manages Linux hosts in the homelab. There are two supported entry
 points:
 
 - **New/clean machine (local bootstrap):** clone this repo on the target host
-  and run `./scripts/bootstrap.sh` to install Docker and deploy Portainer.
-  See [../SETUP.md](../SETUP.md).
+  and run `./scripts/bootstrap.sh` to install Docker and deploy selected local
+  services (`portainer`, `homeassistant`, or `--all`). See [../SETUP.md](../SETUP.md).
 - **Existing fleet controller (M2):** a pinned venv on the M2 runs the scheduled
   OS update play across the fleet once a week.
 
@@ -41,7 +41,7 @@ ansible/
   post-reboot.sh              @reboot health check for a scheduled M2 reboot
   update-os.yml               Weekly OS updates (scheduled)
   site.yml                    Safe default entry point (imports update-os.yml)
-  bootstrap.yml               Local bootstrap playbook (Docker + Portainer)
+  bootstrap.yml               Local bootstrap playbook (Docker + selected services)
   legacy/                     Opt-in legacy playbooks/roles (not scheduled)
   files/                      Static files
 ```

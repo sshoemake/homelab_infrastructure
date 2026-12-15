@@ -2,34 +2,42 @@
 # Local bootstrap for a clean Linux host.
 #
 # This is the "new machine" inlet: run from a cloned repo on the target host.
-# It installs a baseline Docker runtime and deploys Portainer using the
-# repository's pinned Compose configuration.
+# It installs a baseline Docker runtime and deploys selected services using the
+# repository's pinned Compose/deploy configuration.
 #
 # Usage (via wrapper):
 #   ./scripts/bootstrap.sh --profile portainer
+#   ./scripts/bootstrap.sh --profile homeassistant
+#   ./scripts/bootstrap.sh --all
 #
 # Direct usage:
-#   ansible-playbook -i localhost, --connection local -K ansible/bootstrap.yml
+#   ansible-playbook -i localhost, --connection local -K ansible/bootstrap.yml --tags base,docker,portainer
 #
 # Variables:
-#   homelab_user            User to grant docker access (default: current user)
+#   homelab_user            User to grant docker access (default: invoking user)
 #   homelab_repo_root       Repository root (default: playbook's repo root)
-#   portainer_env_file      Path to portainer compose .env
-#   portainer_deploy_script Path to portainer deploy script
+#   homelab_config_root     Host config/data root (default: /home/<homelab_user>)
+#   homeassistant_config_dir Home Assistant config dir (default: <homelab_config_root>/homeassistant/config)
 
-- name: Bootstrap a homelab host (Portainer)
+- name: Bootstrap a homelab host
   hosts: localhost
   connection: local
   become: true
   gather_facts: true
 
   vars:
-    homelab_user: "{{ ansible_user_id | default(lookup('env', 'USER')) }}"
+    homelab_user: "{{ lookup('env', 'SUDO_USER') | default(lookup('env', 'USER'), true) }}"
     homelab_repo_root: "{{ playbook_dir }}/.."
+    homelab_config_root: "/home/{{ homelab_user }}"
     portainer_dir: "{{ homelab_repo_root }}/portainer/compose"
     portainer_env_file: "{{ portainer_dir }}/.env"
     portainer_env_example: "{{ portainer_dir }}/.env.example"
     portainer_deploy_script: "{{ homelab_repo_root }}/portainer/deploy.sh"
+    homeassistant_dir: "{{ homelab_repo_root }}/homeassistant/compose"
+    homeassistant_env_file: "{{ homeassistant_dir }}/.env"
+    homeassistant_env_example: "{{ homeassistant_dir }}/.env.example"
+    homeassistant_deploy_script: "{{ homelab_repo_root }}/homeassistant/deploy.sh"
+    homeassistant_config_dir: "{{ homelab_config_root }}/homeassistant/config"
     docker_apt_arch_map:
       x86_64: amd64
       aarch64: arm64
@@ -59,6 +67,7 @@
         fail_msg: >-
           This bootstrap currently supports Debian/Ubuntu (apt-based) hosts only.
           Detected package manager: {{ ansible_facts.pkg_mgr | default('unknown') }}.
+      tags: [always]
 
     - name: Confirm a supported CPU architecture for Docker packages
       ansible.builtin.assert:
@@ -67,6 +76,7 @@
         fail_msg: >-
           Unsupported architecture for Docker bootstrap: {{ ansible_facts['architecture'] }}.
           Supported: {{ docker_apt_arch_map.keys() | list }}.
+      tags: [always]
 
   tasks:
     - name: Install base packages
@@ -80,6 +90,7 @@
           - lsb-release
           - python3
           - python3-apt
+          - rsync
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -287,9 +298,101 @@
       when: not (portainer_deploy_stat.stat.exists and portainer_deploy_stat.stat.executable)
       tags: [portainer]
 
-    - name: Show Portainer access information
+    - name: Create Home Assistant config directory
+      ansible.builtin.file:
+        path: "{{ homeassistant_config_dir }}"
+        state: directory
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0755"
+      tags: [homeassistant]
+
+    - name: Create Home Assistant .env from example if missing
+      ansible.builtin.copy:
+        src: "{{ homeassistant_env_example }}"
+        dest: "{{ homeassistant_env_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0640"
+        force: false
+      tags: [homeassistant]
+
+    - name: Ensure Home Assistant .env is readable by the homelab user
+      ansible.builtin.file:
+        path: "{{ homeassistant_env_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0640"
+        state: file
+      tags: [homeassistant]
+
+    - name: Check Home Assistant deploy script
+      ansible.builtin.stat:
+        path: "{{ homeassistant_deploy_script }}"
+      register: homeassistant_deploy_stat
+      tags: [homeassistant]
+
+    - name: Check whether a Home Assistant container already exists
+      ansible.builtin.command:
+        argv: ["docker", "inspect", "homeassistant"]
+      register: homeassistant_container_exists
+      changed_when: false
+      failed_when: false
+      tags: [homeassistant]
+
+    - name: Deploy Home Assistant (fresh install)
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --project-directory
+          - "{{ homeassistant_dir }}"
+          - --env-file
+          - "{{ homeassistant_env_file }}"
+          - -f
+          - "{{ homeassistant_dir }}/docker-compose.yml"
+          - up
+          - -d
+          - --no-deps
+          - --force-recreate
+          - homeassistant
+      args:
+        chdir: "{{ homelab_repo_root }}"
+      environment:
+        HA_CONFIG_DIR: "{{ homeassistant_config_dir }}"
+      when:
+        - homeassistant_deploy_stat.stat.exists and homeassistant_deploy_stat.stat.executable
+        - homeassistant_container_exists.rc != 0
+      changed_when: true
+      tags: [homeassistant]
+
+    - name: Reconcile Home Assistant using the repository deploy script
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ homeassistant_deploy_script }}"
+          - reconcile
+      args:
+        chdir: "{{ homelab_repo_root }}"
+      environment:
+        HOME: "/home/{{ homelab_user }}"
+        HA_CONFIG_DIR: "{{ homeassistant_config_dir }}"
+      when:
+        - homeassistant_deploy_stat.stat.exists and homeassistant_deploy_stat.stat.executable
+        - homeassistant_container_exists.rc == 0
+      changed_when: true
+      tags: [homeassistant]
+
+    - name: Fail if the Home Assistant deploy script is missing
+      ansible.builtin.fail:
+        msg: "Home Assistant deploy script not found or not executable: {{ homeassistant_deploy_script }}"
+      when: not (homeassistant_deploy_stat.stat.exists and homeassistant_deploy_stat.stat.executable)
+      tags: [homeassistant]
+
+    - name: Show bootstrap access information
       ansible.builtin.debug:
         msg:
-          - "Bootstrap complete."
-          - "Portainer should be available at: https://{{ ansible_facts['default_ipv4']['address'] | default('<this-host>') }}:9443"
+          - "Bootstrap complete ({{ homelab_profiles | default('selected profiles') }})."
+          - "Portainer (if selected): https://{{ ansible_facts['default_ipv4']['address'] | default('<this-host>') }}:9443"
+          - "Home Assistant (if selected): http://{{ ansible_facts['default_ipv4']['address'] | default('<this-host>') }}:8123"
           - "If you plan to use Docker as {{ homelab_user }} without sudo, log out and back in for docker group membership to apply."
