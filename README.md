@@ -3,7 +3,7 @@
 Configuration, deployment helpers, and operational automation for the home lab.
 
 **Start here (new machine):** [SETUP.md](SETUP.md) — bootstrap a clean Linux
-host into this infra (Portainer, Home Assistant, or both).
+host into this infra (Portainer, Home Assistant, notifications, or all).
 
 ## Hosts
 
@@ -23,7 +23,7 @@ host into this infra (Portainer, Home Assistant, or both).
 | Home Assistant | Docker Compose deployment using host networking and the existing persistent configuration directory | [Home Assistant Compose](homeassistant/compose/README.md), [backup guide](homeassistant/backup/README.md) |
 | Meal Project | Docker Compose application deployment and PostgreSQL backup/restore tools | [Compose files and scripts](meal_project/compose/), [backup guide](backups/meal_project/README.md) |
 | Backups | Weekly PostgreSQL backup, encrypted infrastructure configuration archive, and Home Assistant backup synchronization to the C5 | [Backup overview](backups/README.md), [remote backup guide](backups/remote/README.md) |
-| Notifications | Email notifications for scheduled backup results | [Notifications README](notifications/README.md) |
+| Notifications | Email notifications for scheduled backup results (msmtp); can be bootstrapped via canonical config | [Notifications README](notifications/README.md) |
 | Auto-updates | Applies eligible Traefik, Portainer, and Home Assistant updates within configurable levels after the daily check; everything else stays manual | [Auto-update README](auto-update/README.md) |
 | Release deploys | Polls for new Meal_Project and infrastructure release tags every two minutes and deploys them through the verified release and converge helpers | [Release Deploy README](deploy/README.md) |
 | OS updates | Ansible controller on the M2 applies weekly package upgrades to the fleet, one host at a time, with the M2 last and verified after any reboot | [Ansible README](ansible/README.md) |
@@ -42,6 +42,10 @@ Home Assistant is managed from this repository using Docker Compose.
 - Image: configured using a pinned image digest in the local `.env` file
 
 The existing Home Assistant configuration remains outside the repository. Remote browser and iOS app access is routed through Traefik; deployment and recovery details are documented in [Home Assistant Remote Access Plan](homeassistant/REMOTE_ACCESS.md).
+
+## Local configuration
+
+`config/homelab.env.example` is the canonical (local-only) config template for bootstrap/render workflows. Copy it to `config/homelab.env` (gitignored), fill required values, then use `scripts/bootstrap.sh` or `scripts/render-homelab-env.sh` to render per-service files. See [SETUP.md](SETUP.md).
 
 ## Repository layout
 

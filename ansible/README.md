@@ -5,7 +5,7 @@ points:
 
 - **New/clean machine (local bootstrap):** clone this repo on the target host
   and run `./scripts/bootstrap.sh` to install Docker and deploy selected local
-  services (`portainer`, `homeassistant`, or `--all`). See [../SETUP.md](../SETUP.md).
+  services (`portainer`, `homeassistant`, `notifications`, or `--all`). See [../SETUP.md](../SETUP.md).
 - **Existing fleet controller (M2):** a pinned venv on the M2 runs the scheduled
   OS update play across the fleet once a week.
 

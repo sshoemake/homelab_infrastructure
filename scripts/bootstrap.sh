@@ -25,8 +25,8 @@ readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 readonly VENV="${HOMELAB_BOOTSTRAP_VENV:-${HOME}/.local/share/homelab/bootstrap-venv}"
 readonly PYTHON="${PYTHON:-python3}"
 readonly PROFILE_DEFAULT="portainer"
-readonly ALL_PROFILES="portainer,homeassistant"
-readonly SUPPORTED_PROFILES="portainer homeassistant all"
+readonly ALL_PROFILES="portainer,homeassistant,notifications"
+readonly SUPPORTED_PROFILES="portainer homeassistant notifications all"
 
 CHECK_MODE=0
 REQUESTED_PROFILES=()
@@ -42,7 +42,7 @@ Usage:
 Options:
   --profile NAME   Bootstrap profile to apply (default: portainer).
                    May be repeated or comma-separated.
-                   Supported: portainer, homeassistant, all
+                   Supported: portainer, homeassistant, notifications, all
   --all            Apply all supported clean-machine profiles (portainer,homeassistant)
   --list           List supported profiles and exit
   --check          Run Ansible in check mode (no changes). Note: some deploy
@@ -59,7 +59,8 @@ Examples:
 Profiles:
   portainer      Docker + Portainer (repo-pinned compose deploy)
   homeassistant  Docker + Home Assistant (local compose deploy)
-  all            portainer + homeassistant
+  notifications  msmtp email notifications (SMTP config from canonical config)
+  all            portainer + homeassistant + notifications
 
 What this does:
   - Installs base OS packages (apt) needed for Ansible/Docker/bootstrap
@@ -84,7 +85,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --list)
-            printf '%s\n' portainer homeassistant all
+            printf '%s\n' portainer homeassistant notifications all
             exit 0
             ;;
         --check)
@@ -123,7 +124,7 @@ normalize_profiles() {
                         out+=("$ap")
                     done
                     ;;
-                portainer|homeassistant)
+                portainer|homeassistant|notifications)
                     [[ -n "${seen[$p]:-}" ]] && continue
                     seen["$p"]=1
                     out+=("$p")

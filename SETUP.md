@@ -4,7 +4,7 @@ This guide is the starting point for a **clean Linux machine** with no existing
 homelab checkout or controller setup. It takes a fresh host from "Linux is
 installed" to a working local Docker host using this repository.
 
-Supported clean-machine profiles today: `portainer`, `homeassistant` (or `--all`).
+Supported clean-machine profiles today: `portainer`, `homeassistant`, `notifications` (or `--all`).
 
 For the full service/automation map, see [README.md](README.md). For
 fleet/controller operations (M2), see [ansible/README.md](ansible/README.md).
@@ -18,6 +18,7 @@ The clean-machine bootstrap currently targets:
 - selected local service profiles:
   - `portainer` — Portainer CE (pinned compose deploy)
   - `homeassistant` — Home Assistant (host-network, local LAN access)
+  - `notifications` — msmtp + mail config for infra email notifications
 
 Not configured by this bootstrap (do these later, per service docs):
 
@@ -70,9 +71,12 @@ Pick a profile:
 # Home Assistant only
 ./scripts/bootstrap.sh --profile homeassistant
 
-# Both
+# Notifications (msmtp) only
+./scripts/bootstrap.sh --profile notifications
+
+# All supported profiles
 ./scripts/bootstrap.sh --all
-# or: ./scripts/bootstrap.sh --profile portainer,homeassistant
+# or: ./scripts/bootstrap.sh --profile portainer,homeassistant,notifications
 ```
 
 Run this as the user you want to manage Docker/Portainer (that user must have
@@ -120,12 +124,33 @@ This repo keeps runtime secrets and host-specific env files out of Git.
 - **Bootstrap behavior:** copies an example to `.env` only when the target file
   does not exist; it never overwrites an existing `.env`
 
-Bootstrap-created local files (only when missing):
+### Canonical config (recommended)
+
+For clean-machine/bootstrap workflows, use the canonical local config as the source of truth:
+
+```bash
+cd ~/homelab_infrastructure
+cp config/homelab.env.example config/homelab.env
+chmod 600 config/homelab.env
+# edit config/homelab.env (local only; gitignored)
+```
+
+`scripts/bootstrap.sh` automatically renders per-service compatibility files from `config/homelab.env` (only for selected profiles) before applying Ansible. You can also render manually:
+
+```bash
+./scripts/render-homelab-env.sh --dry-run
+./scripts/render-homelab-env.sh --only portainer,homeassistant,notifications
+```
+
+The renderer only fills keys that are explicitly set (non-empty) in `config/homelab.env`, preserves existing per-service file formats/locations, and never prints secret values. Existing real msmtp config at `~/.config/msmtp/config` is not overwritten.
+
+Bootstrap-created/rendered local files (only when missing / only selected keys):
 
 | File | Source | Notes |
 |---|---|---|
 | `portainer/compose/.env` | `portainer/compose/.env.example` | Pinned `PORTAINER_VERSION`. No secrets. |
 | `homeassistant/compose/.env` | `homeassistant/compose/.env.example` | Pinned `HA_IMAGE` + `TZ`. No secrets. |
+| `~/.config/msmtp/config` | rendered from `config/homelab.env` (SMTP_* keys) | Created only when SMTP values are set; chmod 600. Not overwritten if it already exists. |
 
 Home Assistant config/data (created if missing):
 
@@ -139,7 +164,8 @@ examples and fill in required secrets locally (do not commit them):
 - `traefik/.env` (Cloudflare/DNS challenge credentials)
 - `homeassistant/compose/.env`
 - `meal_project/compose/.env.prod`
-- `notifications/.env`, `backups/remote/.env` as needed
+- `backups/remote/.env` (or render via canonical config)
+- Notifications SMTP: set `SMTP_*` in `config/homelab.env` and run `--profile notifications` (or render manually)
 
 See the service READMEs for exact requirements.
 
@@ -166,6 +192,14 @@ To manage Home Assistant after bootstrap:
 ./homeassistant/deploy.sh reconcile
 ```
 
+To configure/test notifications after bootstrap:
+
+```bash
+# ensure config/homelab.env has SMTP_FROM/SMTP_USER/SMTP_APP_PASSWORD/NOTIFY_TO set, then:
+./scripts/render-homelab-env.sh --only notifications
+printf 'To: you@example.com\nSubject: homelab test\n\nTest OK\n' | msmtp -a gmail you@example.com
+```
+
 ## Cleanup / uninstall
 
 This removes bootstrap-installed service footprints from this repo while leaving
@@ -181,6 +215,9 @@ docker compose --project-directory portainer/compose --env-file portainer/compos
 
 # Home Assistant
 docker compose --project-directory homeassistant/compose --env-file homeassistant/compose/.env down
+
+# Notifications (optional local config cleanup only; packages left installed)
+# rm -f ~/.config/msmtp/config
 ```
 
 Optional cleanup (destructive where noted):
@@ -195,6 +232,7 @@ docker volume rm portainer_data
 
 # Optional: remove local bootstrap-created env files
 rm -f portainer/compose/.env homeassistant/compose/.env
+# rm -f config/homelab.env  # local canonical config (contains secrets)
 
 # Remove the local bootstrap Ansible venv created by scripts/bootstrap.sh
 rm -rf ~/.local/share/homelab/bootstrap-venv

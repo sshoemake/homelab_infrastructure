@@ -38,6 +38,10 @@
     homeassistant_env_example: "{{ homeassistant_dir }}/.env.example"
     homeassistant_deploy_script: "{{ homelab_repo_root }}/homeassistant/deploy.sh"
     homeassistant_config_dir: "{{ homelab_config_root }}/homeassistant/config"
+    notifications_notify_script: "{{ homelab_repo_root }}/notifications/notify.sh"
+    msmtp_config_dir: "{{ homelab_config_root }}/.config/msmtp"
+    msmtp_config_file: "{{ msmtp_config_dir }}/config"
+    msmtp_log_file: "{{ msmtp_config_dir }}/msmtp.log"
     docker_apt_arch_map:
       x86_64: amd64
       aarch64: arm64
@@ -396,3 +400,93 @@
           - "Portainer (if selected): https://{{ ansible_facts['default_ipv4']['address'] | default('<this-host>') }}:9443"
           - "Home Assistant (if selected): http://{{ ansible_facts['default_ipv4']['address'] | default('<this-host>') }}:8123"
           - "If you plan to use Docker as {{ homelab_user }} without sudo, log out and back in for docker group membership to apply."
+
+    - name: Install notification packages (msmtp)
+      ansible.builtin.apt:
+        name:
+          - msmtp
+          - msmtp-mta
+          - ca-certificates
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      tags: [notifications]
+
+    - name: Ensure msmtp config directory exists
+      ansible.builtin.file:
+        path: "{{ msmtp_config_dir }}"
+        state: directory
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0700"
+      tags: [notifications]
+
+    - name: Check whether canonical homelab config exists
+      ansible.builtin.stat:
+        path: "{{ homelab_repo_root }}/config/homelab.env"
+      register: canonical_homelab_env
+      tags: [notifications]
+
+    - name: Check whether msmtp config exists
+      ansible.builtin.stat:
+        path: "{{ msmtp_config_file }}"
+      register: msmtp_config_stat
+      tags: [notifications]
+
+    - name: Render msmtp config from canonical homelab.env
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ homelab_repo_root }}/scripts/render-homelab-env.sh"
+          - --config
+          - "{{ homelab_repo_root }}/config/homelab.env"
+          - --only
+          - notifications
+      args:
+        chdir: "{{ homelab_repo_root }}"
+      become: false
+      when:
+        - canonical_homelab_env.stat.exists
+        - not msmtp_config_stat.stat.exists
+      register: msmtp_render
+      changed_when: "'created' in ((msmtp_render.stdout | default('')) ~ (msmtp_render.stderr | default('')))"
+      tags: [notifications]
+
+    - name: Re-check whether msmtp config exists after render
+      ansible.builtin.stat:
+        path: "{{ msmtp_config_file }}"
+      register: msmtp_config_stat_after
+      tags: [notifications]
+
+    - name: Ensure msmtp config permissions are secure
+      ansible.builtin.file:
+        path: "{{ msmtp_config_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0600"
+        state: file
+      when: msmtp_config_stat_after.stat.exists
+      tags: [notifications]
+
+    - name: Ensure notifications state directory exists
+      ansible.builtin.file:
+        path: "{{ homelab_config_root }}/.local/state/homelab"
+        state: directory
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0700"
+      tags: [notifications]
+
+    - name: Check notify.sh exists
+      ansible.builtin.stat:
+        path: "{{ notifications_notify_script }}"
+      register: notify_script_stat
+      tags: [notifications]
+
+    - name: Report notifications bootstrap status
+      ansible.builtin.debug:
+        msg: >-
+          Notifications bootstrap complete. msmtp config {{ 'present' if msmtp_config_stat_after.stat.exists else 'NOT present' }} at {{ msmtp_config_file }}.
+          {{ 'Set SMTP_* values in config/homelab.env and rerun to render it.' if not msmtp_config_stat_after.stat.exists else 'Test with: printf "To: YOU\\nSubject: test\\n\\nhi\\n" | msmtp -a gmail YOU' }}
+      when: notify_script_stat.stat.exists
+      tags: [notifications]
