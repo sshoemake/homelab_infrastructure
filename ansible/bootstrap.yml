@@ -38,6 +38,10 @@
     homeassistant_env_example: "{{ homeassistant_dir }}/.env.example"
     homeassistant_deploy_script: "{{ homelab_repo_root }}/homeassistant/deploy.sh"
     homeassistant_config_dir: "{{ homelab_config_root }}/homeassistant/config"
+    notifications_notify_script: "{{ homelab_repo_root }}/notifications/notify.sh"
+    msmtp_config_dir: "{{ homelab_config_root }}/.config/msmtp"
+    msmtp_config_file: "{{ msmtp_config_dir }}/config"
+    msmtp_log_file: "{{ msmtp_config_dir }}/msmtp.log"
     docker_apt_arch_map:
       x86_64: amd64
       aarch64: arm64
