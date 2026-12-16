@@ -22,7 +22,7 @@ The Compose project does not move or recreate the existing Home Assistant config
 
 ## Persistent configuration
 
-The host directory:
+The host directory (default):
 
 ```text
 /home/odroid/homeassistant/config
@@ -33,6 +33,10 @@ is mounted into the container at:
 ```text
 /config
 ```
+
+For clean-machine bootstrap installs, the config directory is created under the
+bootstrap user's home (for example `/home/<user>/homeassistant/config`) and
+passed as `HA_CONFIG_DIR` by the bootstrap flow.
 
 This directory contains Home Assistant's configuration, integrations, and backup archives. It remains outside the Git repository.
 

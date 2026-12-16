@@ -3,7 +3,7 @@
 Configuration, deployment helpers, and operational automation for the home lab.
 
 **Start here (new machine):** [SETUP.md](SETUP.md) — bootstrap a clean Linux
-host into this infra and get Portainer running.
+host into this infra (Portainer, Home Assistant, or both).
 
 ## Hosts
 

@@ -25,9 +25,11 @@ readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 readonly VENV="${HOMELAB_BOOTSTRAP_VENV:-${HOME}/.local/share/homelab/bootstrap-venv}"
 readonly PYTHON="${PYTHON:-python3}"
 readonly PROFILE_DEFAULT="portainer"
+readonly ALL_PROFILES="portainer,homeassistant"
+readonly SUPPORTED_PROFILES="portainer homeassistant all"
 
-PROFILE="${PROFILE_DEFAULT}"
 CHECK_MODE=0
+REQUESTED_PROFILES=()
 
 log() { printf '[bootstrap] %s\n' "$*"; }
 die() { printf '[bootstrap] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -35,24 +37,36 @@ die() { printf '[bootstrap] ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'USAGE'
 Usage:
-  ./scripts/bootstrap.sh [--profile portainer] [--check]
+  ./scripts/bootstrap.sh [--profile <name>[,<name>...]] [--all] [--check]
 
 Options:
-  --profile NAME   Bootstrap profile to apply (default: portainer)
-  --check          Run Ansible in check mode (no changes). Note: some tasks
-                   (including the Portainer deploy command) are not check-safe.
+  --profile NAME   Bootstrap profile to apply (default: portainer).
+                   May be repeated or comma-separated.
+                   Supported: portainer, homeassistant, all
+  --all            Apply all supported clean-machine profiles (portainer,homeassistant)
+  --list           List supported profiles and exit
+  --check          Run Ansible in check mode (no changes). Note: some deploy
+                   command tasks may not be check-safe.
   --help           Show this help
 
 Examples:
   ./scripts/bootstrap.sh
   ./scripts/bootstrap.sh --profile portainer
+  ./scripts/bootstrap.sh --profile homeassistant
+  ./scripts/bootstrap.sh --profile portainer,homeassistant
+  ./scripts/bootstrap.sh --all
 
-What this does (portainer profile):
+Profiles:
+  portainer      Docker + Portainer (repo-pinned compose deploy)
+  homeassistant  Docker + Home Assistant (local compose deploy)
+  all            portainer + homeassistant
+
+What this does:
   - Installs base OS packages (apt) needed for Ansible/Docker/bootstrap
   - Creates a local Ansible virtual environment
   - Installs Docker Engine + Compose plugin
-  - Creates portainer/compose/.env from .env.example if missing
-  - Deploys Portainer using the repo's pinned compose config
+  - Creates local .env files from .env.example only when missing
+  - Deploys selected services using repo deploy scripts/config
 
 Run this on the target machine after cloning the repo.
 USAGE
@@ -62,8 +76,16 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --profile)
             [[ $# -ge 2 ]] || die "--profile requires a value"
-            PROFILE="$2"
+            REQUESTED_PROFILES+=("$2")
             shift 2
+            ;;
+        --all)
+            REQUESTED_PROFILES+=("all")
+            shift
+            ;;
+        --list)
+            printf '%s\n' portainer homeassistant all
+            exit 0
             ;;
         --check)
             CHECK_MODE=1
@@ -79,14 +101,46 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-case "${PROFILE}" in
-    portainer)
-        PLAYBOOK="${REPO_ROOT}/ansible/bootstrap.yml"
-        ;;
-    *)
-        die "Unknown profile: ${PROFILE}. Supported: portainer"
-        ;;
-esac
+if [[ ${#REQUESTED_PROFILES[@]} -eq 0 ]]; then
+    REQUESTED_PROFILES=("${PROFILE_DEFAULT}")
+fi
+
+normalize_profiles() {
+    local raw item p
+    local -A seen=()
+    local -a out=()
+    for raw in "$@"; do
+        IFS=',' read -r -a parts <<< "${raw}"
+        for item in "${parts[@]}"; do
+            p="${item//[[:space:]]/}"
+            [[ -n "${p}" ]] || continue
+            case "${p}" in
+                all)
+                    IFS=',' read -r -a all_parts <<< "${ALL_PROFILES}"
+                    for ap in "${all_parts[@]}"; do
+                        [[ -n "${seen[$ap]:-}" ]] && continue
+                        seen["$ap"]=1
+                        out+=("$ap")
+                    done
+                    ;;
+                portainer|homeassistant)
+                    [[ -n "${seen[$p]:-}" ]] && continue
+                    seen["$p"]=1
+                    out+=("$p")
+                    ;;
+                *)
+                    die "Unknown profile: ${p}. Supported: ${SUPPORTED_PROFILES}"
+                    ;;
+            esac
+        done
+    done
+    [[ ${#out[@]} -gt 0 ]] || die "No valid profiles selected."
+    printf '%s\n' "${out[@]}"
+}
+
+mapfile -t SELECTED_PROFILES < <(normalize_profiles "${REQUESTED_PROFILES[@]}")
+PROFILE_CSV="$(IFS=,; printf '%s' "${SELECTED_PROFILES[*]}")"
+PLAYBOOK="${REPO_ROOT}/ansible/bootstrap.yml"
 
 [[ -f "${PLAYBOOK}" ]] || die "Bootstrap playbook not found: ${PLAYBOOK}"
 
@@ -97,7 +151,7 @@ if ! command -v sudo >/dev/null 2>&1; then
 fi
 
 log "Target repo: ${REPO_ROOT}"
-log "Profile: ${PROFILE}"
+log "Profile(s): ${PROFILE_CSV}"
 
 if ! sudo -n true >/dev/null 2>&1; then
     log "Sudo access is required; you may be prompted for your password."
@@ -120,10 +174,32 @@ log "Installing Ansible in venv..."
 "${VENV}/bin/python" -m pip install --upgrade pip >/dev/null
 "${VENV}/bin/pip" install --upgrade ansible-core >/dev/null
 
+# If a canonical config exists, render per-service compatibility files first.
+# This keeps config/homelab.env as the source of truth while preserving existing
+# per-service .env locations consumed by compose/deploy scripts.
+if [[ -f "${REPO_ROOT}/config/homelab.env" ]]; then
+    log "Rendering per-service config from config/homelab.env..."
+    RENDER_ARGS=(--config "${REPO_ROOT}/config/homelab.env")
+    # Render only selected profiles to avoid creating unrelated service env files.
+    RENDER_ONLY="${PROFILE_CSV}"
+    RENDER_ARGS+=(--only "${RENDER_ONLY}")
+    if [[ "${CHECK_MODE}" == "1" ]]; then
+        RENDER_ARGS+=(--dry-run)
+    fi
+    "${REPO_ROOT}/scripts/render-homelab-env.sh" "${RENDER_ARGS[@]}"
+else
+    log "No config/homelab.env found (ok). Per-service .env.example defaults will be used where needed."
+fi
+
 export ANSIBLE_CONFIG="${REPO_ROOT}/ansible/ansible.cfg"
 export ANSIBLE_LOCAL_TEMP="${HOME}/.ansible/tmp"
 export ANSIBLE_REMOTE_TEMP="${HOME}/.ansible/tmp"
 mkdir -p -- "${ANSIBLE_LOCAL_TEMP}"
+
+TAGS="base,docker"
+for p in "${SELECTED_PROFILES[@]}"; do
+    TAGS+=",$p"
+done
 
 ANSIBLE_ARGS=(
     -i "localhost,"
@@ -131,6 +207,8 @@ ANSIBLE_ARGS=(
     "${PLAYBOOK}"
     -e "homelab_repo_root=${REPO_ROOT}"
     -e "homelab_user=${USER}"
+    -e "homelab_profiles=${PROFILE_CSV}"
+    --tags "${TAGS}"
 )
 
 if [[ "${CHECK_MODE}" == "1" ]]; then
@@ -149,3 +227,4 @@ log "Running Ansible bootstrap playbook..."
 "${VENV}/bin/ansible-playbook" "${ANSIBLE_ARGS[@]}"
 
 log "Done. If this was a fresh Docker install, log out/in so '${USER}' can run docker without sudo."
+log "Selected profile(s): ${PROFILE_CSV}"

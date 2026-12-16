@@ -2,22 +2,27 @@
 
 This guide is the starting point for a **clean Linux machine** with no existing
 homelab checkout or controller setup. It takes a fresh host from "Linux is
-installed" to **Docker + Portainer running** using this repository.
+installed" to a working local Docker host using this repository.
+
+Supported clean-machine profiles today: `portainer`, `homeassistant` (or `--all`).
 
 For the full service/automation map, see [README.md](README.md). For
 fleet/controller operations (M2), see [ansible/README.md](ansible/README.md).
 
-## Scope (milestone 1)
+## Scope
 
-The bootstrap profile in this repo currently targets:
+The clean-machine bootstrap currently targets:
 
 - baseline OS packages needed for this repo's tooling
 - Docker Engine + Docker Compose plugin (official Docker apt repo)
-- Portainer CE, deployed from the pinned config in `portainer/compose/`
+- selected local service profiles:
+  - `portainer` — Portainer CE (pinned compose deploy)
+  - `homeassistant` — Home Assistant (host-network, local LAN access)
 
 Not configured by this bootstrap (do these later, per service docs):
 
-- Traefik, Home Assistant, Meal Project
+- Traefik / TLS / public DNS routing
+- Meal Project (prod compose is Traefik-coupled today)
 - release deploy poller / cron / auto-updates
 - backups, Cloudflare DDNS, Tailscale
 - SSH hardening (opt-in/manual only)
@@ -35,7 +40,7 @@ Not configured by this bootstrap (do these later, per service docs):
 > cron examples, and some docs) still assume the `odroid` user/home layout;
 > making those paths fully generic is planned follow-up work.
 
-## Quick start (clean machine -> Portainer)
+## Quick start (clean machine)
 
 ### 1) Minimal manual prep (on the new machine)
 
@@ -56,8 +61,18 @@ cd ~/homelab_infrastructure
 
 ### 3) Run the bootstrap (local)
 
+Pick a profile:
+
 ```bash
+# Portainer only (default)
 ./scripts/bootstrap.sh --profile portainer
+
+# Home Assistant only
+./scripts/bootstrap.sh --profile homeassistant
+
+# Both
+./scripts/bootstrap.sh --all
+# or: ./scripts/bootstrap.sh --profile portainer,homeassistant
 ```
 
 Run this as the user you want to manage Docker/Portainer (that user must have
@@ -70,8 +85,8 @@ The script will:
 2. create a local Ansible virtual environment (no existing controller required)
 3. install Docker Engine + Compose plugin and enable the Docker service
 4. add your current user to the `docker` group
-5. create `portainer/compose/.env` from `portainer/compose/.env.example` **only if missing**
-6. deploy Portainer using `portainer/deploy.sh` and the pinned compose config
+5. create local `.env` files from `.env.example` **only when missing** (never overwrites)
+6. deploy selected services using repo compose/deploy scripts
 
 You may be prompted for your sudo password.
 
@@ -83,13 +98,15 @@ docker compose version
 docker ps --filter name=portainer
 ```
 
-Open Portainer:
+Access:
 
 ```text
-https://<host-ip>:9443
+Portainer:       https://<host-ip>:9443
+Home Assistant:  http://<host-ip>:8123
 ```
 
-On first launch, Portainer will prompt you to create the initial admin user.
+On first launch, Portainer prompts for an initial admin user. Home Assistant
+starts with a fresh config directory and shows its onboarding UI on first run.
 
 If `docker ps` works only with `sudo`, log out and back in (or start a new SSH
 session) so your user's `docker` group membership takes effect.
@@ -103,11 +120,18 @@ This repo keeps runtime secrets and host-specific env files out of Git.
 - **Bootstrap behavior:** copies an example to `.env` only when the target file
   does not exist; it never overwrites an existing `.env`
 
-For the Portainer milestone, bootstrap creates:
+Bootstrap-created local files (only when missing):
 
 | File | Source | Notes |
 |---|---|---|
-| `portainer/compose/.env` | `portainer/compose/.env.example` | Contains `PORTAINER_VERSION` (pinned). No secrets. |
+| `portainer/compose/.env` | `portainer/compose/.env.example` | Pinned `PORTAINER_VERSION`. No secrets. |
+| `homeassistant/compose/.env` | `homeassistant/compose/.env.example` | Pinned `HA_IMAGE` + `TZ`. No secrets. |
+
+Home Assistant config/data (created if missing):
+
+| Path | Purpose |
+|---|---|
+| `/home/<your-user>/homeassistant/config` | HA config volume (`/config` in container). Stays outside the repo. |
 
 Before enabling other services, create their local `.env` files from the matching
 examples and fill in required secrets locally (do not commit them):
@@ -135,18 +159,28 @@ To change the Portainer version, edit `portainer/compose/.env` (local) and run:
 # or: ./portainer/deploy.sh --reconcile --yes
 ```
 
-## Cleanup / uninstall (Portainer bootstrap)
+To manage Home Assistant after bootstrap:
 
-This removes the bootstrap-installed Portainer footprint from this repo while
-leaving Docker/Python packages installed.
+```bash
+./homeassistant/deploy.sh status
+./homeassistant/deploy.sh reconcile
+```
+
+## Cleanup / uninstall
+
+This removes bootstrap-installed service footprints from this repo while leaving
+Docker/Python packages installed.
 
 From the repo root:
 
 ```bash
 cd ~/homelab_infrastructure
 
-# Stop and remove the Portainer container (keeps the portainer_data volume)
+# Portainer (keeps portainer_data volume)
 docker compose --project-directory portainer/compose --env-file portainer/compose/.env down
+
+# Home Assistant
+docker compose --project-directory homeassistant/compose --env-file homeassistant/compose/.env down
 ```
 
 Optional cleanup (destructive where noted):
@@ -155,21 +189,24 @@ Optional cleanup (destructive where noted):
 # WARNING: deletes Portainer users/configuration/data.
 docker volume rm portainer_data
 
-# Optional: remove the Portainer image (use the version from portainer/compose/.env)
-docker image rm portainer/portainer-ce:<version>
+# WARNING: deletes Home Assistant configuration/history if you remove this dir.
+# The HA container can create root-owned files, so use sudo.
+# sudo rm -rf /home/<your-user>/homeassistant
+
+# Optional: remove local bootstrap-created env files
+rm -f portainer/compose/.env homeassistant/compose/.env
 
 # Remove the local bootstrap Ansible venv created by scripts/bootstrap.sh
 rm -rf ~/.local/share/homelab/bootstrap-venv
 
-# Remove local bootstrap-created env file and/or the repo clone if you no longer need it
-rm -f portainer/compose/.env
+# Remove the repo clone if you no longer need it
 cd ~
 rm -rf ~/homelab_infrastructure
 ```
 
 Notes:
 - `docker compose down` does **not** remove the external `portainer_data` volume.
-- If you want to keep Portainer data for later, skip `docker volume rm portainer_data`.
+- Home Assistant config lives outside the repo under `/home/<your-user>/homeassistant/` (config at `.../homeassistant/config`). Keep it unless you want a full wipe; removal may require `sudo` because container-created files can be root-owned.
 - Docker packages, Python packages, and docker group membership are intentionally left in place.
 
 ## Next steps (beyond Portainer)
@@ -198,4 +235,5 @@ separate from the clean-machine bootstrap and is documented in
 - **Docker permission denied:** log out/in after bootstrap so the `docker` group applies.
 - **Unsupported OS/arch:** bootstrap currently supports apt-based distros and Docker arches mapped in `ansible/bootstrap.yml` (`amd64`, `arm64`, `armhf`).
 - **Portainer deploy fails:** check `docker info`, then rerun `./portainer/deploy.sh status` / `./portainer/deploy.sh --check --host` from the repo root.
+- **Home Assistant deploy fails:** check `docker ps`, `docker logs homeassistant --tail=100`, and confirm the config dir exists (`/home/<your-user>/homeassistant/config`).
 - **Port already in use:** ensure ports `9443`/`8000` are free on the host.

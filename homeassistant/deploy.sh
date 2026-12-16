@@ -20,7 +20,7 @@ readonly COMPOSE_DIR="${PROJECT_DIR}/homeassistant/compose"
 readonly COMPOSE_FILE="${COMPOSE_DIR}/docker-compose.yml"
 readonly ENV_FILE="${COMPOSE_DIR}/.env"
 
-readonly HA_CONFIG_DIR="${HOME}/homeassistant/config"
+readonly HA_CONFIG_DIR="${HA_CONFIG_DIR:-${HOME}/homeassistant/config}"
 readonly BACKUP_ROOT="${HOME}/backups/homeassistant/upgrades"
 readonly LOCK_FILE="${HOME}/backups/homeassistant/upgrade.lock"
 
