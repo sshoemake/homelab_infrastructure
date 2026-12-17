@@ -65,6 +65,17 @@ printf 'To: YOUR_DESTINATION_EMAIL\nSubject: Odroid SMTP Test\n\nGmail SMTP noti
 tail -20 ~/.config/msmtp/msmtp.log
 ```
 
+## Runtime configuration
+
+`notify.sh` reads `NOTIFY_TO`, `MSMTP_ACCOUNT`, and `SMTP_PROVIDER` from `config/homelab.env` when that local file exists. Explicit environment variables still take precedence, so ad-hoc overrides work:
+
+```bash
+./notifications/notify.sh success "Subject" "Message"
+NOTIFY_TO="other@example.com" ./notifications/notify.sh success "Subject" "Message"
+```
+
+Use `HOMELAB_CONFIG_FILE=/path/to/env` to point `notify.sh` at an alternate canonical config file.
+
 ## Usage
 
 Send a success notification:

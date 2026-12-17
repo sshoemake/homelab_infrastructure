@@ -11,15 +11,60 @@
 # Both bodies are sent as multipart/alternative, so text-only clients still get
 # a readable message.
 #
+# Configuration:
+#   NOTIFY_TO, MSMTP_ACCOUNT, and SMTP_PROVIDER are read from
+#   config/homelab.env when present (override with HOMELAB_CONFIG_FILE).
+#   Explicit environment variables always take precedence.
+#
 
 set -Eeuo pipefail
+
+readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+readonly REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+readonly CANONICAL_CONFIG="${HOMELAB_CONFIG_FILE:-${REPO_ROOT}/config/homelab.env}"
 
 # --------------------------------------------------
 # Configuration
 # --------------------------------------------------
 
+# Load defaults from the canonical local config without sourcing arbitrary code.
+# Explicit environment variables always win.
+load_config_defaults() {
+    local file="$1" line key value
+
+    [[ -r "$file" ]] || return 0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        line="${line#export }"
+        [[ "$line" == *=* ]] || continue
+
+        key="${line%%=*}"
+        value="${line#*=}"
+        key="${key//[[:space:]]/}"
+
+        case "$key" in
+            NOTIFY_TO|MSMTP_ACCOUNT|SMTP_PROVIDER) ;;
+            *) continue ;;
+        esac
+
+        [[ "${!key+x}" == "x" ]] && continue
+
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        if [[ ${#value} -ge 2 && ( ("${value:0:1}" == '"' && "${value: -1}" == '"') || ("${value:0:1}" == "'" && "${value: -1}" == "'") ) ]]; then
+            value="${value:1:${#value}-2}"
+        fi
+        [[ -n "$value" ]] && printf -v "$key" '%s' "$value"
+    done < "$file"
+}
+
+load_config_defaults "$CANONICAL_CONFIG"
+
 NOTIFY_TO="${NOTIFY_TO:-sshoemake@centurylink.net}"
-MSMTP_ACCOUNT="${MSMTP_ACCOUNT:-gmail}"
+MSMTP_ACCOUNT="${MSMTP_ACCOUNT:-${SMTP_PROVIDER:-gmail}}"
 MSMTP_BIN="${MSMTP_BIN:-/usr/bin/msmtp}"
 
 LOG_DIR="${HOME}/.local/state/homelab"
