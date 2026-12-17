@@ -197,8 +197,10 @@ To configure/test notifications after bootstrap:
 ```bash
 # ensure config/homelab.env has SMTP_FROM/SMTP_USER/SMTP_APP_PASSWORD/NOTIFY_TO set, then:
 ./scripts/render-homelab-env.sh --only notifications
-printf 'To: you@example.com\nSubject: homelab test\n\nTest OK\n' | msmtp -a gmail you@example.com
+./notifications/notify.sh success "homelab test" "Test OK"
 ```
+
+`notify.sh` uses `NOTIFY_TO`, `MSMTP_ACCOUNT`, and `SMTP_PROVIDER` from `config/homelab.env` when available; ad-hoc environment variables override those values.
 
 ## Cleanup / uninstall
 
