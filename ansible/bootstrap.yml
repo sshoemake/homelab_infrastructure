@@ -42,6 +42,12 @@
     msmtp_config_dir: "{{ homelab_config_root }}/.config/msmtp"
     msmtp_config_file: "{{ msmtp_config_dir }}/config"
     msmtp_log_file: "{{ msmtp_config_dir }}/msmtp.log"
+    cloudflare_dir: "{{ homelab_repo_root }}/cloudflare"
+    cloudflare_env_file: "{{ cloudflare_dir }}/.env"
+    cloudflare_env_example: "{{ cloudflare_dir }}/.env.example"
+    cloudflare_venv_dir: "{{ cloudflare_dir }}/.venv"
+    cloudflare_requirements: "{{ cloudflare_dir }}/requirements.txt"
+    cloudflare_run_script: "{{ cloudflare_dir }}/run_ddns.sh"
     docker_apt_arch_map:
       x86_64: amd64
       aarch64: arm64
@@ -490,3 +496,96 @@
           {{ 'Set SMTP_* values in config/homelab.env and rerun to render it.' if not msmtp_config_stat_after.stat.exists else 'Test with: printf "To: YOU\\nSubject: test\\n\\nhi\\n" | msmtp -a gmail YOU' }}
       when: notify_script_stat.stat.exists
       tags: [notifications]
+
+    - name: Install Cloudflare DDNS packages
+      ansible.builtin.apt:
+        name:
+          - python3
+          - python3-venv
+          - python3-pip
+          - ca-certificates
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      tags: [cloudflare]
+
+    - name: Create Cloudflare .env from example if missing
+      ansible.builtin.copy:
+        src: "{{ cloudflare_env_example }}"
+        dest: "{{ cloudflare_env_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0600"
+        force: false
+      tags: [cloudflare]
+
+    - name: Check whether Cloudflare .env exists
+      ansible.builtin.stat:
+        path: "{{ cloudflare_env_file }}"
+      register: cloudflare_env_stat
+      tags: [cloudflare]
+
+    - name: Ensure Cloudflare .env permissions are secure
+      ansible.builtin.file:
+        path: "{{ cloudflare_env_file }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0600"
+        state: file
+      when: cloudflare_env_stat.stat.exists
+      tags: [cloudflare]
+
+    - name: Ensure Cloudflare virtual environment exists
+      ansible.builtin.command:
+        argv: ["python3", "-m", "venv", "{{ cloudflare_venv_dir }}"]
+        creates: "{{ cloudflare_venv_dir }}/bin/python"
+      become: false
+      when: not ansible_check_mode
+      tags: [cloudflare]
+
+    - name: Install Cloudflare Python requirements
+      ansible.builtin.command:
+        argv:
+          - "{{ cloudflare_venv_dir }}/bin/pip"
+          - install
+          - --disable-pip-version-check
+          - -r
+          - "{{ cloudflare_requirements }}"
+      become: false
+      when: not ansible_check_mode
+      register: cloudflare_pip_install
+      changed_when: >-
+        ('Successfully installed' in ((cloudflare_pip_install.stdout | default('')) ~ (cloudflare_pip_install.stderr | default(''))))
+        or ('Installing collected packages' in ((cloudflare_pip_install.stdout | default('')) ~ (cloudflare_pip_install.stderr | default(''))))
+      tags: [cloudflare]
+
+    - name: Ensure Cloudflare run script is executable
+      ansible.builtin.file:
+        path: "{{ cloudflare_run_script }}"
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0750"
+        state: file
+      tags: [cloudflare]
+
+    - name: Check whether Cloudflare credentials are configured
+      ansible.builtin.shell: |
+        set -euo pipefail
+        grep -Eq '^CLOUDFLARE_API_TOKEN=.+$' "{{ cloudflare_env_file }}" \
+          && grep -Eq '^CLOUDFLARE_ZONE_ID=.+$' "{{ cloudflare_env_file }}" \
+          && grep -Eq '^CLOUDFLARE_RECORD_ID=.+$' "{{ cloudflare_env_file }}"
+      args:
+        executable: /bin/bash
+      register: cloudflare_env_ready
+      changed_when: false
+      failed_when: false
+      become: false
+      tags: [cloudflare]
+
+    - name: Report Cloudflare bootstrap status
+      ansible.builtin.debug:
+        msg: >-
+          Cloudflare DDNS bootstrap complete. Config {{ 'looks configured' if cloudflare_env_ready.rc == 0 else 'is NOT fully configured' }} ({{ cloudflare_env_file }}).
+          {{ 'Manual test: ' ~ cloudflare_run_script if cloudflare_env_ready.rc == 0 else 'Set CLOUDFLARE_* values in config/homelab.env and rerender/run bootstrap.' }}
+          Schedule separately via cron/odroidm2.crontab when ready.
+      tags: [cloudflare]

@@ -176,7 +176,8 @@ for name, target, example, keys in mappings:
 # Notifications/msmtp is a special non-dotenv format; only render when meaningful values are present.
 # Ignore host/port/provider defaults so copying the example doesn't create a real msmtp config accidentally.
 smtp_keys = ['SMTP_FROM','SMTP_USER','SMTP_APP_PASSWORD','NOTIFY_TO','SMTP_LOGFILE','MSMTP_ACCOUNT']
-if (not only or 'notifications' in only) and any(cfg.get(k,'') for k in smtp_keys):
+smtp_requested = (not only) or ('notifications' in only)
+if smtp_requested and any(cfg.get(k,'') for k in smtp_keys):
     msmtp_dir = Path.home()/'.config/msmtp'
     msmtp_cfg = msmtp_dir/'config'
     host = cfg.get('SMTP_HOST','smtp.gmail.com')
@@ -216,7 +217,7 @@ account default : {account}
             os.chmod(msmtp_cfg, 0o600)
             os.chmod(msmtp_dir, 0o700)
         print(f"[render-env] {'[dry-run] ' if dry_run else ''}{msmtp_cfg}: created")
-elif (not only or 'notifications' in only):
+elif smtp_requested:
     print('[render-env] notifications/msmtp config: skipped (no SMTP values set)')
 
 if not changed_any:

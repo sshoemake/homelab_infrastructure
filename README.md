@@ -17,7 +17,7 @@ host into this infra (Portainer, Home Assistant, notifications, or all).
 
 | Area | What it does | Documentation |
 |---|---|---|
-| Cloudflare DDNS | Updates the `sshoemake.com` DNS record when the home public IPv4 address changes; scheduled every five minutes on the M2 | [Cloudflare README](cloudflare/README.md) |
+| Cloudflare DDNS | Updates the `sshoemake.com` DNS record when the home public IPv4 address changes; scheduled every five minutes on the M2 (bootstrappable profile) | [Cloudflare README](cloudflare/README.md) |
 | Traefik | Reverse proxy and HTTPS certificate management for services on the M2 | [Traefik README](traefik/README.md), [deployment guide](traefik/DEPLOYMENT.md) |
 | Portainer CE | Docker management UI, deployed from a versioned Compose configuration | [Portainer README](portainer/README.md) |
 | Home Assistant | Docker Compose deployment using host networking and the existing persistent configuration directory | [Home Assistant Compose](homeassistant/compose/README.md), [backup guide](homeassistant/backup/README.md) |

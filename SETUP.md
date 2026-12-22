@@ -4,7 +4,7 @@ This guide is the starting point for a **clean Linux machine** with no existing
 homelab checkout or controller setup. It takes a fresh host from "Linux is
 installed" to a working local Docker host using this repository.
 
-Supported clean-machine profiles today: `portainer`, `homeassistant`, `notifications` (or `--all`).
+Supported clean-machine profiles today: `portainer`, `homeassistant`, `notifications`, `cloudflare` (`--all` applies portainer+homeassistant+notifications).
 
 For the full service/automation map, see [README.md](README.md). For
 fleet/controller operations (M2), see [ansible/README.md](ansible/README.md).
@@ -19,6 +19,7 @@ The clean-machine bootstrap currently targets:
   - `portainer` — Portainer CE (pinned compose deploy)
   - `homeassistant` — Home Assistant (host-network, local LAN access)
   - `notifications` — msmtp + mail config for infra email notifications
+  - `cloudflare` — Cloudflare DDNS env + Python venv (schedule via cron separately)
 
 Not configured by this bootstrap (do these later, per service docs):
 
@@ -74,7 +75,10 @@ Pick a profile:
 # Notifications (msmtp) only
 ./scripts/bootstrap.sh --profile notifications
 
-# All supported profiles
+# Cloudflare DDNS only (M2/DNS host)
+./scripts/bootstrap.sh --profile cloudflare
+
+# All supported profiles (portainer + homeassistant + notifications)
 ./scripts/bootstrap.sh --all
 # or: ./scripts/bootstrap.sh --profile portainer,homeassistant,notifications
 ```
@@ -151,6 +155,7 @@ Bootstrap-created/rendered local files (only when missing / only selected keys):
 | `portainer/compose/.env` | `portainer/compose/.env.example` | Pinned `PORTAINER_VERSION`. No secrets. |
 | `homeassistant/compose/.env` | `homeassistant/compose/.env.example` | Pinned `HA_IMAGE` + `TZ`. No secrets. |
 | `~/.config/msmtp/config` | rendered from `config/homelab.env` (SMTP_* keys) | Created only when SMTP values are set; chmod 600. Not overwritten if it already exists. |
+| `cloudflare/.env` | `cloudflare/.env.example` | Rendered/created for DDNS credentials; chmod 600. No secrets committed. |
 
 Home Assistant config/data (created if missing):
 
@@ -166,6 +171,7 @@ examples and fill in required secrets locally (do not commit them):
 - `meal_project/compose/.env.prod`
 - `backups/remote/.env` (or render via canonical config)
 - Notifications SMTP: set `SMTP_*` in `config/homelab.env` and run `--profile notifications` (or render manually)
+- Cloudflare DDNS: set `CLOUDFLARE_*` in `config/homelab.env` and run `--profile cloudflare` (or render manually)
 
 See the service READMEs for exact requirements.
 
@@ -201,6 +207,17 @@ To configure/test notifications after bootstrap:
 ```
 
 `notify.sh` uses `NOTIFY_TO`, `MSMTP_ACCOUNT`, and `SMTP_PROVIDER` from `config/homelab.env` when available; ad-hoc environment variables override those values.
+
+To configure/test Cloudflare DDNS after bootstrap:
+
+```bash
+# ensure CLOUDFLARE_API_TOKEN/ZONE_ID/RECORD_ID/RECORD_NAME are set in config/homelab.env, then:
+./scripts/render-homelab-env.sh --only cloudflare
+./cloudflare/run_ddns.sh
+tail -n 20 ~/homelab_infrastructure/cloudflare/cloudflare_ddns.log
+```
+
+The bootstrap installs the Python venv and requirements but does not install cron automatically; use `cron/odroidm2.crontab` on the M2 when ready.
 
 ## Cleanup / uninstall
 
