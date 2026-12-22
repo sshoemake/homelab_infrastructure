@@ -26,7 +26,7 @@ readonly VENV="${HOMELAB_BOOTSTRAP_VENV:-${HOME}/.local/share/homelab/bootstrap-
 readonly PYTHON="${PYTHON:-python3}"
 readonly PROFILE_DEFAULT="portainer"
 readonly ALL_PROFILES="portainer,homeassistant,notifications"
-readonly SUPPORTED_PROFILES="portainer homeassistant notifications all"
+readonly SUPPORTED_PROFILES="portainer homeassistant notifications cloudflare all"
 
 CHECK_MODE=0
 REQUESTED_PROFILES=()
@@ -42,7 +42,7 @@ Usage:
 Options:
   --profile NAME   Bootstrap profile to apply (default: portainer).
                    May be repeated or comma-separated.
-                   Supported: portainer, homeassistant, notifications, all
+                   Supported: portainer, homeassistant, notifications, cloudflare, all
   --all            Apply all supported clean-machine profiles (portainer,homeassistant)
   --list           List supported profiles and exit
   --check          Run Ansible in check mode (no changes). Note: some deploy
@@ -60,6 +60,7 @@ Profiles:
   portainer      Docker + Portainer (repo-pinned compose deploy)
   homeassistant  Docker + Home Assistant (local compose deploy)
   notifications  msmtp email notifications (SMTP config from canonical config)
+  cloudflare     Cloudflare DDNS (venv + .env; schedule separately via cron)
   all            portainer + homeassistant + notifications
 
 What this does:
@@ -85,7 +86,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --list)
-            printf '%s\n' portainer homeassistant notifications all
+            printf '%s\n' portainer homeassistant notifications cloudflare all
             exit 0
             ;;
         --check)
@@ -124,7 +125,7 @@ normalize_profiles() {
                         out+=("$ap")
                     done
                     ;;
-                portainer|homeassistant|notifications)
+                portainer|homeassistant|notifications|cloudflare)
                     [[ -n "${seen[$p]:-}" ]] && continue
                     seen["$p"]=1
                     out+=("$p")
